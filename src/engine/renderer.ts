@@ -22,6 +22,7 @@ export interface RenderParams {
   branding: BrandingSettings;
   tickerText: string;
   audioLevel?: number; // 0..1 live energy from analyzed audio track
+  slideImage?: HTMLImageElement | null;
 }
 
 const FONT_DISPLAY = '"Barlow Condensed", "Noto Sans Devanagari", sans-serif';
@@ -355,33 +356,37 @@ function drawTopBug(
 
   ctx.save();
 
-  // Channel brand block
-  ctx.font = `800 ${fontSize}px ${FONT_DISPLAY}`;
-  const channelLabel = (branding.channelName || 'NEWS STUDIO').toUpperCase();
-  const channelW = ctx.measureText(channelLabel).width + fontSize * 1.5;
+  // Channel brand block (only when user enters a channel name)
+  const channelLabel = branding.channelName.trim().toUpperCase();
+  let nextLeftX = padX;
+  if (channelLabel) {
+    ctx.font = `800 ${fontSize}px ${FONT_DISPLAY}`;
+    const channelW = ctx.measureText(channelLabel).width + fontSize * 1.5;
 
-  drawRoundedRect(ctx, padX, padY, channelW, barH, 4);
-  ctx.fillStyle = theme.surface;
-  ctx.fill();
-  ctx.strokeStyle = theme.surfaceBorder;
-  ctx.lineWidth = Math.max(1, unit * 0.002);
-  ctx.stroke();
+    drawRoundedRect(ctx, padX, padY, channelW, barH, 4);
+    ctx.fillStyle = theme.surface;
+    ctx.fill();
+    ctx.strokeStyle = theme.surfaceBorder;
+    ctx.lineWidth = Math.max(1, unit * 0.002);
+    ctx.stroke();
 
-  // Crimson accent tab on left of channel name
-  ctx.fillStyle = theme.accent;
-  ctx.fillRect(padX, padY, Math.max(4, barH * 0.13), barH);
+    // Crimson accent tab on left of channel name
+    ctx.fillStyle = theme.accent;
+    ctx.fillRect(padX, padY, Math.max(4, barH * 0.13), barH);
 
-  ctx.fillStyle = theme.textPrimary;
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'left';
-  ctx.fillText(channelLabel, padX + fontSize * 0.85, padY + barH / 2 + 1);
+    ctx.fillStyle = theme.textPrimary;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(channelLabel, padX + fontSize * 0.85, padY + barH / 2 + 1);
+    nextLeftX = padX + channelW + barH * 0.18;
+  }
 
   // Adjacent Live tag block
   if (branding.liveLabel.trim()) {
     const liveLabel = branding.liveLabel.trim().toUpperCase();
     ctx.font = `700 ${fontSize * 0.8}px ${FONT_DISPLAY}`;
     const liveW = ctx.measureText(liveLabel).width + fontSize * 1.8;
-    const liveX = padX + channelW + barH * 0.18;
+    const liveX = nextLeftX;
 
     drawRoundedRect(ctx, liveX, padY, liveW, barH, 4);
     ctx.fillStyle = theme.accent;
@@ -398,6 +403,8 @@ function drawTopBug(
     ctx.restore();
 
     ctx.fillStyle = theme.textOnAccent;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
     ctx.fillText(liveLabel, liveX + fontSize * 1.15, padY + barH / 2 + 1);
   }
 
@@ -865,6 +872,124 @@ function drawAtmosphere(
   }
 }
 
+function drawImageFitted(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  width: number,
+  height: number,
+  fit: 'cover' | 'contain',
+) {
+  const imgW = img.naturalWidth || img.width;
+  const imgH = img.naturalHeight || img.height;
+  if (imgW <= 0 || imgH <= 0) return;
+
+  const imgRatio = imgW / imgH;
+  const frameRatio = width / height;
+
+  if (fit === 'cover') {
+    let drawW = width;
+    let drawH = height;
+    if (imgRatio > frameRatio) {
+      drawH = height;
+      drawW = height * imgRatio;
+    } else {
+      drawW = width;
+      drawH = width / imgRatio;
+    }
+    ctx.drawImage(img, (width - drawW) / 2, (height - drawH) / 2, drawW, drawH);
+  } else {
+    let drawW = width;
+    let drawH = height;
+    if (imgRatio > frameRatio) {
+      drawW = width;
+      drawH = width / imgRatio;
+    } else {
+      drawH = height;
+      drawW = height * imgRatio;
+    }
+    ctx.drawImage(img, (width - drawW) / 2, (height - drawH) / 2, drawW, drawH);
+  }
+}
+
+function drawSlideImageLayer(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  slide: Slide,
+  img: HTMLImageElement,
+  localTime: number,
+  slideIndex: number,
+  fx: FxSettings,
+  isMixedWithText: boolean,
+) {
+  const transDur = Math.min(fx.transitionSpeed, slide.duration * 0.35);
+  const exitDur = Math.min(0.42, slide.duration * 0.2);
+  const enterProgress = transDur > 0 ? clamp01(localTime / transDur) : 1;
+  const exitProgress = exitDur > 0 ? clamp01((localTime - (slide.duration - exitDur)) / exitDur) : 0;
+  const lifeProgress = slide.duration > 0 ? clamp01(localTime / slide.duration) : 0;
+
+  const motion = computeMotion(
+    slide.animation === 'typewriter' ? 'zoom-burst' : slide.animation,
+    enterProgress,
+    exitProgress,
+    width,
+    height,
+  );
+
+  const fit = slide.imageFit ?? 'cover';
+  const kenBurns = slide.imageKenBurns !== false;
+  const kbZoom = kenBurns ? 1 + lifeProgress * 0.09 : 1;
+  const kbDir = slideIndex % 2 === 0 ? 1 : -1;
+  const kbPanX = kenBurns ? kbDir * (lifeProgress - 0.5) * width * 0.03 : 0;
+
+  ctx.save();
+
+  if (motion.clipMode === 'split-curtain') {
+    const halfH = (height / 2) * motion.clipProgress;
+    const midY = height / 2;
+    ctx.beginPath();
+    ctx.rect(0, midY - halfH, width, halfH * 2);
+    ctx.clip();
+  }
+
+  ctx.globalAlpha = motion.alpha;
+  ctx.translate(width / 2 + motion.offsetX * 0.55, height / 2 + motion.offsetY * 0.55);
+  ctx.scale(motion.scale, motion.scale);
+  ctx.translate(-width / 2, -height / 2);
+
+  // Soft dark background behind 'contain' photos so letterboxing feels broadcast-grade
+  if (fit === 'contain') {
+    ctx.save();
+    ctx.globalAlpha = motion.alpha * 0.32;
+    ctx.translate(width / 2, height / 2);
+    ctx.scale(1.12, 1.12);
+    ctx.translate(-width / 2, -height / 2);
+    drawImageFitted(ctx, img, width, height, 'cover');
+    ctx.restore();
+    ctx.fillStyle = 'rgba(0,0,0,0.52)';
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  ctx.save();
+  ctx.translate(width / 2 + kbPanX, height / 2);
+  ctx.scale(kbZoom, kbZoom);
+  ctx.translate(-width / 2, -height / 2);
+  drawImageFitted(ctx, img, width, height, fit);
+  ctx.restore();
+
+  // Measured contrast scrim when overlaying broadcast text on top of image
+  if (isMixedWithText) {
+    const scrim = ctx.createLinearGradient(0, 0, 0, height);
+    scrim.addColorStop(0, 'rgba(6, 10, 18, 0.38)');
+    scrim.addColorStop(0.5, 'rgba(6, 10, 18, 0.52)');
+    scrim.addColorStop(1, 'rgba(6, 10, 18, 0.78)');
+    ctx.fillStyle = scrim;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  ctx.restore();
+}
+
 export function renderBroadcastFrame(params: RenderParams) {
   const {
     ctx,
@@ -881,12 +1006,33 @@ export function renderBroadcastFrame(params: RenderParams) {
     branding,
     tickerText,
     audioLevel = 0,
+    slideImage = null,
   } = params;
+
+  const hasLoadedImage = Boolean(
+    slideImage && slideImage.complete && (slideImage.naturalWidth || slideImage.width) > 0,
+  );
+  const effectiveMode = slide.mediaMode ?? (hasLoadedImage ? 'both' : 'text');
+  const showImage = hasLoadedImage && (effectiveMode === 'image' || effectiveMode === 'both');
+  const showTextCard = effectiveMode === 'text' || effectiveMode === 'both' || !hasLoadedImage;
 
   ctx.save();
   ctx.clearRect(0, 0, width, height);
 
   drawBackground(ctx, width, height, globalTime, theme, fx);
+  if (showImage && slideImage) {
+    drawSlideImageLayer(
+      ctx,
+      width,
+      height,
+      slide,
+      slideImage,
+      localTime,
+      slideIndex,
+      fx,
+      showTextCard,
+    );
+  }
   if (fx.audioReactive && audioLevel > 0.05) {
     ctx.save();
     ctx.globalAlpha = Math.min(0.18, audioLevel * 0.16);
@@ -904,7 +1050,17 @@ export function renderBroadcastFrame(params: RenderParams) {
     ctx.fillRect(0, 0, width, height);
     ctx.restore();
   }
-  drawSlideContent(ctx, width, height, slide, slideIndex, totalSlides, localTime, theme, fx);
+  if (showTextCard) {
+    drawSlideContent(ctx, width, height, slide, slideIndex, totalSlides, localTime, theme, fx);
+  } else if (fx.flashImpact && localTime < 0.28) {
+    // Keep subtle impact flash on image-only transitions too
+    const flashAlpha = (1 - localTime / 0.28) * 0.16;
+    ctx.save();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.globalAlpha = flashAlpha;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  }
   drawTopBug(ctx, width, height, globalTime, theme, fx, branding);
   drawAudioEqualizer(ctx, width, height, globalTime, theme, fx, audioLevel);
   drawBottomTicker(ctx, width, height, globalTime, totalDuration, theme, fx, branding, tickerText);

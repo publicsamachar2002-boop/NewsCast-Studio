@@ -17,6 +17,7 @@ import {
   AspectRatio,
   BroadcastTheme,
   DIRECTION_META_MAP,
+  LoadedSlideImage,
   ProjectState,
   Slide,
 } from '../types';
@@ -44,6 +45,7 @@ interface CanvasStageProps {
   onChangeAspectRatio: (ratio: AspectRatio) => void;
   onSnapshot: () => void;
   audioTrack: AnalyzedAudioTrack | null;
+  slideImages: Record<string, LoadedSlideImage>;
 }
 
 const RATIO_OPTIONS: { id: AspectRatio; label: string }[] = [
@@ -72,6 +74,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   onChangeAspectRatio,
   onSnapshot,
   audioTrack,
+  slideImages,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const timelineRef = useRef<HTMLDivElement | null>(null);
@@ -173,6 +176,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
+    const activeImg = activeHit.slide.imageId
+      ? slideImages[activeHit.slide.imageId]?.element ?? null
+      : null;
+
     renderBroadcastFrame({
       ctx,
       width: canvas.width,
@@ -188,6 +195,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       branding: project.branding,
       tickerText,
       audioLevel: getAudioEnergyAtTime(audioTrack, currentTime),
+      slideImage: activeImg,
     });
   }, [
     previewRes,
@@ -201,6 +209,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     tickerText,
     fontsVersion,
     audioTrack,
+    slideImages,
   ]);
 
   const handleTimelineClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -229,9 +238,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         arrow: DIRECTION_META_MAP[s.animation].arrow,
         tag: s.tag,
         headline: s.headline,
+        hasImage: Boolean(s.imageId && slideImages[s.imageId]) && s.mediaMode !== 'text',
       };
     });
-  }, [slides, totalDuration]);
+  }, [slides, totalDuration, slideImages]);
 
   const targetRatio =
     project.aspectRatio === '16:9' ? 16 / 9 : project.aspectRatio === '9:16' ? 9 / 16 : 1;
@@ -482,14 +492,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 title={`${block.index + 1}. ${block.headline} (${block.duration.toFixed(1)}s)`}
                 className={`absolute top-0 bottom-0 flex items-start justify-center overflow-hidden border-r border-[#0B0E14] px-1 pt-0.5 text-[10px] font-mono transition-colors ${
                   isActive
-                    ? 'bg-[#E11D48]/30 text-white'
-                    : block.index % 2 === 0
-                      ? 'bg-[#1D2535] text-slate-300'
-                      : 'bg-[#171E2C] text-slate-400'
+                    ? 'bg-[#E11D48]/35 text-white'
+                    : block.hasImage
+                      ? 'bg-sky-500/25 text-sky-200'
+                      : block.index % 2 === 0
+                        ? 'bg-[#1D2535] text-slate-300'
+                        : 'bg-[#171E2C] text-slate-400'
                 }`}
               >
                 {block.widthPct >= 2.2 && (
                   <span className="truncate whitespace-nowrap leading-tight relative z-10">
+                    {block.hasImage ? '▣ ' : ''}
                     {block.arrow} {block.widthPct >= 6 ? `${block.index + 1}` : ''}
                   </span>
                 )}

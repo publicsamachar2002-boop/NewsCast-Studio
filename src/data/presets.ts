@@ -126,7 +126,7 @@ export const SAMPLE_TEMPLATES: SampleTemplate[] = [
     aspectRatio: '16:9',
     themeId: 'prime-bulletin',
     targetDuration: 600,
-    channelName: 'PUBLIC SAMACHAR',
+    channelName: '',
     liveLabel: 'LIVE',
     locationLabel: 'NEW DELHI',
     script: `नमस्कार, स्वागत है आपका आज के मुख्य समाचार बुलेटिन में | देश और दुनिया की हर बड़ी खबर सबसे पहले
@@ -156,7 +156,7 @@ export const SAMPLE_TEMPLATES: SampleTemplate[] = [
     aspectRatio: '16:9',
     themeId: 'market-desk',
     targetDuration: 180,
-    channelName: 'WORLD BRIEF 24',
+    channelName: '',
     liveLabel: 'LIVE',
     locationLabel: 'LONDON',
     script: `BREAKING: Global transit corridors announce record upgrades | Major rail and port automation projects open across three continents this quarter
@@ -180,7 +180,7 @@ SPECIAL: Evening edition continues with full field reports | Stay tuned for deta
     aspectRatio: '9:16',
     themeId: 'breaking-red',
     targetDuration: 60,
-    channelName: 'DAILY PULSE',
+    channelName: '',
     liveLabel: 'UPDATE',
     locationLabel: 'INDIA',
     script: `BIG UPDATE: 5 Headlines You Need To Know Today | Swipe through in 60 seconds
@@ -216,7 +216,7 @@ export const DEFAULT_PROJECT_STATE: ProjectState = {
     gridMotion: true,
     cameraDrift: true,
     showTicker: true,
-    showTopBug: true,
+    showTopBug: false,
     showProgressBar: true,
     showClock: true,
     vignette: true,
@@ -240,7 +240,7 @@ export const DEFAULT_PROJECT_STATE: ProjectState = {
     syncSensitivity: 'medium',
   },
   branding: {
-    channelName: SAMPLE_TEMPLATES[0].channelName,
+    channelName: '',
     liveLabel: SAMPLE_TEMPLATES[0].liveLabel,
     locationLabel: SAMPLE_TEMPLATES[0].locationLabel,
     tickerPrefix: 'BREAKING',

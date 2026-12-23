@@ -3,6 +3,8 @@ import {
   ArrowDown,
   ArrowUp,
   Copy,
+  Image as ImageIcon,
+  ImagePlus,
   Loader2,
   Music,
   Plus,
@@ -19,9 +21,12 @@ import {
   BrandingSettings,
   DIRECTION_LIST,
   FxSettings,
+  LoadedSlideImage,
   ProjectState,
   Slide,
+  SlideImageFit,
   SlideLayout,
+  SlideMediaMode,
   SplitMode,
   ThemeId,
 } from '../types';
@@ -59,6 +64,10 @@ interface InspectorPanelsProps {
   audioError: string;
   onUploadAudio: (file: File) => void;
   onRemoveAudio: () => void;
+  slideImages: Record<string, LoadedSlideImage>;
+  onAttachSlideImage: (index: number, file: File) => void;
+  onRemoveSlideImage: (index: number) => void;
+  onAddImageSlides: (files: FileList) => void;
 }
 
 const DURATION_PRESETS = [
@@ -145,14 +154,37 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
   audioError,
   onUploadAudio,
   onRemoveAudio,
+  slideImages,
+  onAttachSlideImage,
+  onRemoveSlideImage,
+  onAddImageSlides,
 }) => {
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const multiImageInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [uploadTargetIdx, setUploadTargetIdx] = React.useState<number | null>(null);
+  const singleImageInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
       onUploadAudio(file);
     }
+    e.target.value = '';
+  };
+
+  const handleMultiImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      onAddImageSlides(e.target.files);
+    }
+    e.target.value = '';
+  };
+
+  const handleSingleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file && uploadTargetIdx !== null) {
+      onAttachSlideImage(uploadTargetIdx, file);
+    }
+    setUploadTargetIdx(null);
     e.target.value = '';
   };
 
@@ -508,6 +540,7 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
                 type="text"
                 value={project.branding.channelName}
                 onChange={(e) => onUpdateBranding({ channelName: e.target.value })}
+                placeholder="Optional (none)"
                 className="w-full rounded-md border border-slate-700/80 bg-[#0B0E14] px-2.5 py-1.5 text-xs text-slate-100 focus:border-[#E11D48] focus:outline-none"
               />
             </div>
@@ -891,10 +924,26 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
     );
   }
 
-  // Slides Tab — fine-grained per-slide editing
+  // Slides Tab — fine-grained per-slide Text / Image / Mixed editing
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
+      <input
+        ref={multiImageInputRef}
+        type="file"
+        multiple
+        accept="image/*"
+        onChange={handleMultiImageChange}
+        className="hidden"
+      />
+      <input
+        ref={singleImageInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleSingleImageChange}
+        className="hidden"
+      />
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-xs font-semibold text-slate-200">
             Slides ({slides.length})
@@ -918,32 +967,58 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
           )}
           <button
             type="button"
+            onClick={() => multiImageInputRef.current?.click()}
+            className="flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25 transition-colors whitespace-nowrap"
+          >
+            <ImagePlus className="h-3 w-3" />
+            Image
+          </button>
+          <button
+            type="button"
             onClick={onAddSlide}
-            className="flex items-center gap-1 rounded-md bg-[#E11D48] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#BE123C] transition-colors"
+            className="flex items-center gap-1 rounded-md bg-[#E11D48] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#BE123C] transition-colors whitespace-nowrap"
           >
             <Plus className="h-3 w-3" />
-            Add
+            Text
           </button>
         </div>
       </div>
 
+      <p className="text-[11px] text-slate-400 leading-snug">
+        Har slide par khud chunein: <span className="text-slate-200">Text Only</span>, <span className="text-slate-200">Image + Text</span>, ya sirf full-screen <span className="text-slate-200">Image Only</span>.
+      </p>
+
       {slides.length === 0 ? (
-        <div className="rounded-md border border-dashed border-slate-700 p-6 text-center">
-          <p className="text-xs text-slate-400 mb-3">
-            No slides yet. Paste text in the Editor tab or add a blank slide.
+        <div className="rounded-md border border-dashed border-slate-700 p-6 text-center space-y-3">
+          <p className="text-xs text-slate-400">
+            No slides yet. Paste text in the Editor tab or add an image / text slide.
           </p>
-          <button
-            type="button"
-            onClick={onAddSlide}
-            className="rounded-md bg-[#E11D48] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#BE123C]"
-          >
-            Add First Slide
-          </button>
+          <div className="flex items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => multiImageInputRef.current?.click()}
+              className="rounded-md border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25"
+            >
+              Add Image Slide
+            </button>
+            <button
+              type="button"
+              onClick={onAddSlide}
+              className="rounded-md bg-[#E11D48] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#BE123C]"
+            >
+              Add Text Slide
+            </button>
+          </div>
         </div>
       ) : (
         <div className="space-y-3">
           {slides.map((slide, idx) => {
             const isActive = idx === activeSlideIndex;
+            const imgEntry = slide.imageId ? slideImages[slide.imageId] : undefined;
+            const mode: SlideMediaMode = slide.mediaMode ?? (imgEntry ? 'both' : 'text');
+            const fit: SlideImageFit = slide.imageFit ?? 'cover';
+            const kenBurns = slide.imageKenBurns !== false;
+
             return (
               <div
                 key={slide.id}
@@ -957,9 +1032,14 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
                   <button
                     type="button"
                     onClick={() => onJumpToSlide(idx)}
-                    className="font-mono text-[11px] font-semibold text-slate-300 hover:text-white tabular-nums"
+                    className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-slate-300 hover:text-white tabular-nums"
                   >
-                    #{String(idx + 1).padStart(2, '0')} · {Math.round(slide.duration)}s
+                    <span>#{String(idx + 1).padStart(2, '0')} · {Math.round(slide.duration)}s</span>
+                    {imgEntry && (
+                      <span className="text-[10px] font-sans text-sky-300">
+                        · {mode === 'image' ? 'Image' : mode === 'both' ? 'Mixed' : 'Text'}
+                      </span>
+                    )}
                   </button>
                   <div className="flex items-center gap-0.5">
                     <button
@@ -999,21 +1079,117 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
                   </div>
                 </div>
 
-                <input
-                  type="text"
-                  value={slide.headline}
-                  onChange={(e) => onUpdateSlide(idx, { headline: e.target.value })}
-                  placeholder="Headline"
-                  className="w-full rounded border border-slate-700/80 bg-[#0B0E14] px-2 py-1 text-xs font-medium text-white focus:border-[#E11D48] focus:outline-none"
-                />
+                {/* Slide Media Mode Switch */}
+                <div className="grid grid-cols-3 gap-1 rounded-md bg-[#0B0E14] p-0.5">
+                  {(
+                    [
+                      { id: 'text', label: 'Text Only' },
+                      { id: 'both', label: 'Img + Text' },
+                      { id: 'image', label: 'Image Only' },
+                    ] as { id: SlideMediaMode; label: string }[]
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onUpdateSlide(idx, { mediaMode: opt.id })}
+                      className={`rounded py-1 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                        mode === opt.id
+                          ? 'bg-slate-700 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
 
-                <textarea
-                  value={slide.body}
-                  onChange={(e) => onUpdateSlide(idx, { body: e.target.value })}
-                  placeholder="Optional details / subtext"
-                  rows={2}
-                  className="w-full resize-none rounded border border-slate-700/80 bg-[#0B0E14] px-2 py-1 text-[11px] text-slate-300 focus:border-[#E11D48] focus:outline-none"
-                />
+                {/* Slide Image Picker & Controls */}
+                {(mode === 'image' || mode === 'both' || imgEntry) && (
+                  <div className="space-y-2 rounded border border-slate-800/80 bg-[#0B0E14]/70 p-2">
+                    {imgEntry ? (
+                      <div className="flex items-center gap-2.5">
+                        <img
+                          src={imgEntry.url}
+                          alt={imgEntry.name}
+                          className="h-11 w-16 shrink-0 rounded object-cover border border-slate-700"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-[11px] font-medium text-slate-200 truncate">
+                            {imgEntry.name}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUploadTargetIdx(idx);
+                                singleImageInputRef.current?.click();
+                              }}
+                              className="text-[10px] text-sky-300 hover:text-sky-200"
+                            >
+                              Replace
+                            </button>
+                            <span className="text-slate-600 text-[10px]">·</span>
+                            <button
+                              type="button"
+                              onClick={() => onUpdateSlide(idx, { imageFit: fit === 'cover' ? 'contain' : 'cover' })}
+                              className="text-[10px] text-slate-300 hover:text-white"
+                            >
+                              {fit === 'cover' ? 'Fill' : 'Fit Whole'}
+                            </button>
+                            <span className="text-slate-600 text-[10px]">·</span>
+                            <button
+                              type="button"
+                              onClick={() => onUpdateSlide(idx, { imageKenBurns: !kenBurns })}
+                              className={`text-[10px] ${kenBurns ? 'text-[#F59E0B]' : 'text-slate-400 hover:text-slate-200'}`}
+                            >
+                              {kenBurns ? 'Zoom On' : 'Static'}
+                            </button>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveSlideImage(idx)}
+                          title="Remove photo"
+                          className="p-1 text-slate-400 hover:text-rose-400 shrink-0"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUploadTargetIdx(idx);
+                          singleImageInputRef.current?.click();
+                        }}
+                        className="flex w-full items-center justify-center gap-1.5 rounded border border-dashed border-slate-700 py-2 text-[11px] font-medium text-sky-300 hover:border-sky-500/60 hover:bg-sky-500/10 transition-colors"
+                      >
+                        <ImageIcon className="h-3.5 w-3.5" />
+                        <span>Choose Photo for This Slide</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {mode !== 'image' && (
+                  <>
+                    <input
+                      type="text"
+                      value={slide.headline}
+                      onChange={(e) => onUpdateSlide(idx, { headline: e.target.value })}
+                      placeholder="Headline"
+                      className="w-full rounded border border-slate-700/80 bg-[#0B0E14] px-2 py-1 text-xs font-medium text-white focus:border-[#E11D48] focus:outline-none"
+                    />
+
+                    <textarea
+                      value={slide.body}
+                      onChange={(e) => onUpdateSlide(idx, { body: e.target.value })}
+                      placeholder="Optional details / subtext"
+                      rows={2}
+                      className="w-full resize-none rounded border border-slate-700/80 bg-[#0B0E14] px-2 py-1 text-[11px] text-slate-300 focus:border-[#E11D48] focus:outline-none"
+                    />
+                  </>
+                )}
 
                 <div className="grid grid-cols-3 gap-1.5">
                   <select

@@ -22,6 +22,15 @@ export type ThemeId =
 export type SplitMode = 'smart' | 'line' | 'paragraph' | 'sentence';
 
 export type SlideLayout = 'headline' | 'lower-third' | 'breaking' | 'quote' | 'split-band';
+export type SlideMediaMode = 'text' | 'image' | 'both';
+export type SlideImageFit = 'cover' | 'contain';
+
+export interface LoadedSlideImage {
+  id: string;
+  name: string;
+  url: string;
+  element: HTMLImageElement;
+}
 
 export interface Slide {
   id: string;
@@ -31,6 +40,10 @@ export interface Slide {
   animation: AnimationDirection;
   layout: SlideLayout;
   duration: number; // seconds
+  mediaMode?: SlideMediaMode;
+  imageId?: string;
+  imageFit?: SlideImageFit;
+  imageKenBurns?: boolean;
 }
 
 export interface FxSettings {

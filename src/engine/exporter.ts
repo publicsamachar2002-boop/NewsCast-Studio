@@ -1,6 +1,7 @@
 import {
   ASPECT_RESOLUTIONS,
   BroadcastTheme,
+  LoadedSlideImage,
   ProjectState,
   Slide,
 } from '../types';
@@ -16,6 +17,7 @@ export interface ExportOptions {
   durationToExport: number; // seconds
   includeAudio: boolean;
   audioTrack?: AnalyzedAudioTrack | null;
+  slideImages?: Record<string, LoadedSlideImage>;
   onProgress: (progress: {
     elapsed: number;
     total: number;
@@ -54,7 +56,7 @@ export function getSupportedExportLabel(): string {
 }
 
 export async function exportBroadcastVideo(options: ExportOptions): Promise<ExportResult> {
-  const { project, slides, theme, durationToExport, includeAudio, audioTrack, onProgress, signal } = options;
+  const { project, slides, theme, durationToExport, includeAudio, audioTrack, slideImages, onProgress, signal } = options;
 
   if (slides.length === 0) {
     throw new Error('No slides available to export. Add text in the script editor first.');
@@ -192,6 +194,7 @@ export async function exportBroadcastVideo(options: ExportOptions): Promise<Expo
     // Draw initial frame before starting recorder so frame 0 is crisp
     const initialHit = findSlideAtTime(slides, 0);
     if (initialHit) {
+      const initialImg = initialHit.slide.imageId ? slideImages?.[initialHit.slide.imageId]?.element ?? null : null;
       renderBroadcastFrame({
         ctx,
         width: res.width,
@@ -206,6 +209,7 @@ export async function exportBroadcastVideo(options: ExportOptions): Promise<Expo
         fx: project.fx,
         branding: project.branding,
         tickerText,
+        slideImage: initialImg,
       });
     }
 
@@ -241,6 +245,7 @@ export async function exportBroadcastVideo(options: ExportOptions): Promise<Expo
           }
         }
 
+        const activeImg = hit.slide.imageId ? slideImages?.[hit.slide.imageId]?.element ?? null : null;
         renderBroadcastFrame({
           ctx,
           width: res.width,
@@ -256,6 +261,7 @@ export async function exportBroadcastVideo(options: ExportOptions): Promise<Expo
           branding: project.branding,
           tickerText,
           audioLevel: getAudioEnergyAtTime(audioTrack ?? null, clampedT),
+          slideImage: activeImg,
         });
       }
 
@@ -290,6 +296,7 @@ export function captureCurrentFramePng(
   slides: Slide[],
   theme: BroadcastTheme,
   time: number,
+  slideImages?: Record<string, LoadedSlideImage>,
 ) {
   if (slides.length === 0) return;
   const res = ASPECT_RESOLUTIONS[project.aspectRatio][project.exportResolution];
@@ -301,6 +308,7 @@ export function captureCurrentFramePng(
 
   const hit = findSlideAtTime(slides, time);
   if (!hit) return;
+  const activeImg = hit.slide.imageId ? slideImages?.[hit.slide.imageId]?.element ?? null : null;
 
   renderBroadcastFrame({
     ctx,
@@ -321,6 +329,7 @@ export function captureCurrentFramePng(
       project.branding.useScriptAsTicker,
       project.branding.tickerPrefix,
     ),
+    slideImage: activeImg,
   });
 
   offscreen.toBlob((blob) => {

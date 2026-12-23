@@ -4,6 +4,7 @@ import {
   AspectRatio,
   BrandingSettings,
   FxSettings,
+  LoadedSlideImage,
   ProjectState,
   Slide,
 } from './types';
@@ -36,12 +37,22 @@ function loadSavedProject(): ProjectState {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_PROJECT_STATE;
     const parsed = JSON.parse(raw) as Partial<ProjectState>;
+    const savedChannel = (parsed.branding?.channelName ?? '').trim();
+    const hadOldDefaultLogo = savedChannel.toUpperCase() === 'PUBLIC SAMACHAR';
     return {
       ...DEFAULT_PROJECT_STATE,
       ...parsed,
-      fx: { ...DEFAULT_PROJECT_STATE.fx, ...(parsed.fx ?? {}) },
+      fx: {
+        ...DEFAULT_PROJECT_STATE.fx,
+        ...(parsed.fx ?? {}),
+        ...(hadOldDefaultLogo ? { showTopBug: false } : {}),
+      },
       audio: { ...DEFAULT_PROJECT_STATE.audio, ...(parsed.audio ?? {}) },
-      branding: { ...DEFAULT_PROJECT_STATE.branding, ...(parsed.branding ?? {}) },
+      branding: {
+        ...DEFAULT_PROJECT_STATE.branding,
+        ...(parsed.branding ?? {}),
+        ...(hadOldDefaultLogo ? { channelName: '' } : {}),
+      },
     };
   } catch {
     return DEFAULT_PROJECT_STATE;
@@ -66,11 +77,15 @@ export default function App() {
   const [audioTrack, setAudioTrack] = useState<AnalyzedAudioTrack | null>(null);
   const [audioAnalyzing, setAudioAnalyzing] = useState(false);
   const [audioError, setAudioError] = useState('');
+  const [slideImages, setSlideImages] = useState<Record<string, LoadedSlideImage>>({});
 
   const audioRef = useRef<BroadcastAudioEngine | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const slideImagesRef = useRef<Record<string, LoadedSlideImage>>({});
   const lastSlideIdxRef = useRef<number>(-1);
   const lastTickTimeRef = useRef<number>(0);
+
+  slideImagesRef.current = slideImages;
 
   // Lazy initialize Web Audio engine
   const getAudio = useCallback(() => {
@@ -92,10 +107,13 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, [project]);
 
-  // Dispose audio engine & revoke uploaded audio URL on unmount
+  // Dispose audio engine & revoke uploaded image/audio URLs on unmount
   useEffect(() => {
     return () => {
       audioRef.current?.dispose();
+      Object.values(slideImagesRef.current).forEach((entry) => {
+        URL.revokeObjectURL(entry.url);
+      });
     };
   }, []);
 
@@ -517,6 +535,111 @@ export default function App() {
     });
   }, [ensureCustomSlides]);
 
+  const loadImageAsset = useCallback(async (file: File): Promise<LoadedSlideImage> => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.decoding = 'async';
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error(`Could not load image "${file.name}".`));
+      };
+      img.src = url;
+    });
+    const id = `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    return { id, name: file.name, url, element: img };
+  }, []);
+
+  const handleAttachSlideImage = useCallback(
+    async (index: number, file: File) => {
+      try {
+        const asset = await loadImageAsset(file);
+        setSlideImages((prev) => ({ ...prev, [asset.id]: asset }));
+        ensureCustomSlides((list) => {
+          const target = list[index];
+          if (!target) return list;
+          const nextMode =
+            target.mediaMode === 'image' ? 'image' : 'both';
+          list[index] = {
+            ...target,
+            imageId: asset.id,
+            mediaMode: nextMode,
+            imageFit: target.imageFit ?? 'cover',
+            imageKenBurns: target.imageKenBurns ?? true,
+          };
+          return list;
+        });
+        handleJumpToSlide(index);
+      } catch {
+        // ignore invalid image file
+      }
+    },
+    [loadImageAsset, ensureCustomSlides, handleJumpToSlide],
+  );
+
+  const handleRemoveSlideImage = useCallback(
+    (index: number) => {
+      ensureCustomSlides((list) => {
+        const target = list[index];
+        if (!target) return list;
+        list[index] = {
+          ...target,
+          imageId: undefined,
+          mediaMode: 'text',
+        };
+        return list;
+      });
+    },
+    [ensureCustomSlides],
+  );
+
+  const handleAddImageSlides = useCallback(
+    async (files: FileList) => {
+      const fileArr = Array.from(files);
+      if (fileArr.length === 0) return;
+      const loaded: LoadedSlideImage[] = [];
+      for (const file of fileArr) {
+        try {
+          loaded.push(await loadImageAsset(file));
+        } catch {
+          // skip unreadable image
+        }
+      }
+      if (loaded.length === 0) return;
+
+      setSlideImages((prev) => {
+        const next = { ...prev };
+        for (const item of loaded) {
+          next[item.id] = item;
+        }
+        return next;
+      });
+
+      const insertAt = Math.min(slides.length, activeSlideIndex + 1);
+      const directions = ['zoom-burst', 'from-left', 'from-right', 'from-bottom', 'from-top'] as const;
+      ensureCustomSlides((list) => {
+        const newSlides: Slide[] = loaded.map((asset, i) => ({
+          id: `img-slide-${Date.now()}-${i}`,
+          headline: asset.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' '),
+          body: '',
+          tag: 'PHOTO',
+          animation: directions[i % directions.length],
+          layout: 'lower-third',
+          duration: 6,
+          mediaMode: 'image',
+          imageId: asset.id,
+          imageFit: 'cover',
+          imageKenBurns: true,
+        }));
+        const safeIdx = Math.min(list.length, Math.max(0, insertAt));
+        list.splice(safeIdx, 0, ...newSlides);
+        return list;
+      });
+    },
+    [loadImageAsset, ensureCustomSlides, slides.length, activeSlideIndex],
+  );
+
   const handleResetSlidesToScript = useCallback(() => {
     handleUpdateProject({ customSlides: null });
     setCurrentTime(0);
@@ -643,6 +766,10 @@ export default function App() {
             audioError={audioError}
             onUploadAudio={handleUploadAudio}
             onRemoveAudio={handleRemoveAudio}
+            slideImages={slideImages}
+            onAttachSlideImage={handleAttachSlideImage}
+            onRemoveSlideImage={handleRemoveSlideImage}
+            onAddImageSlides={handleAddImageSlides}
           />
         </aside>
 
@@ -679,8 +806,9 @@ export default function App() {
           onToggleMute={() => handleUpdateAudio({ enabled: !project.audio.enabled })}
           onToggleFullscreen={handleToggleFullscreen}
           onChangeAspectRatio={(ratio: AspectRatio) => handleUpdateProject({ aspectRatio: ratio })}
-          onSnapshot={() => captureCurrentFramePng(project, slides, theme, currentTime)}
+          onSnapshot={() => captureCurrentFramePng(project, slides, theme, currentTime, slideImages)}
           audioTrack={audioTrack}
+          slideImages={slideImages}
         />
       </main>
 
@@ -702,6 +830,7 @@ export default function App() {
         theme={theme}
         totalDuration={totalDuration}
         audioTrack={audioTrack}
+        slideImages={slideImages}
         onUpdateProject={handleUpdateProject}
         onClose={() => setExportOpen(false)}
       />

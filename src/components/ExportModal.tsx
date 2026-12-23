@@ -3,6 +3,7 @@ import { CheckCircle2, Download, Loader2, X } from 'lucide-react';
 import {
   ASPECT_RESOLUTIONS,
   BroadcastTheme,
+  LoadedSlideImage,
   ProjectState,
   Slide,
 } from '../types';
@@ -21,6 +22,7 @@ interface ExportModalProps {
   theme: BroadcastTheme;
   totalDuration: number;
   audioTrack: AnalyzedAudioTrack | null;
+  slideImages: Record<string, LoadedSlideImage>;
   onUpdateProject: (patch: Partial<ProjectState>) => void;
   onClose: () => void;
 }
@@ -40,6 +42,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   theme,
   totalDuration,
   audioTrack,
+  slideImages,
   onUpdateProject,
   onClose,
 }) => {
@@ -88,6 +91,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         durationToExport,
         includeAudio,
         audioTrack,
+        slideImages,
         onProgress: (p) => setProgress(p),
         signal: controller.signal,
       });

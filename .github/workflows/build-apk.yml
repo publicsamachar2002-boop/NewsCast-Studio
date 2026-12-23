@@ -19,7 +19,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -30,31 +30,49 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install dependencies and build web app
+      - name: Configure built-in Android SDK
+        shell: bash
         run: |
-          npm install
+          SDK_PATH="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_PATH}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_PATH}" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "${SDK_PATH}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+            "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          else
+            echo "Warning: sdkmanager not found; using preinstalled SDK at ${SDK_PATH}"
+          fi
+          echo "${SDK_PATH}/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Install web dependencies and build dist
+        run: |
+          npm install --legacy-peer-deps
           npm run build
 
-      - name: Prepare Android project with Capacitor
+      - name: Generate Android project with Capacitor 7
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
-          if [ ! -d "android" ]; then
-            npx cap add android
-          fi
+          npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          rm -rf android
+          npx cap add android
           npx cap sync android
+          echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
 
       - name: Build Debug APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Rename APK output
+      - name: Prepare APK file
         run: |
+          test -f android/app/build/outputs/apk/debug/app-debug.apk
           cp android/app/build/outputs/apk/debug/app-debug.apk NewsCast-Studio.apk
+          ls -lh NewsCast-Studio.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -62,3 +80,4 @@ jobs:
           name: NewsCast-Studio-APK
           path: NewsCast-Studio.apk
           retention-days: 90
+          if-no-files-found: error
