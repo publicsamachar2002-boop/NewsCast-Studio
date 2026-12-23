@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -367,21 +367,19 @@ jobs:
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
           text = manifest_path.read_text(encoding="utf-8")
 
-          extras = """    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
-              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-              <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-              <queries>
+          if "com.whatsapp" not in text:
+              queries = """    <queries>
                   <package android:name="com.whatsapp" />
                   <package android:name="com.google.android.youtube" />
                   <package android:name="com.instagram.android" />
                   <package android:name="com.facebook.katana" />
               </queries>
           """
-
-          if "com.whatsapp" not in text:
-              text = text.replace("</manifest>", extras + "</manifest>", 1)
+              text = text.replace("</manifest>", queries + "</manifest>", 1)
               manifest_path.write_text(text, encoding="utf-8")
-              print("Updated AndroidManifest.xml with MediaStore permissions and social app queries.")
+              print("Added social app <queries> to AndroidManifest.xml.")
+          else:
+              print("AndroidManifest.xml already contains social app <queries>.")
           PY_EOF
 
       - name: Build Debug APK
@@ -403,3 +401,16 @@ jobs:
           path: NewsCast-Studio.apk
           retention-days: 90
           if-no-files-found: error
+
+      - name: Publish Direct APK Release (No ZIP needed)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest NewsCast-Studio.apk --clobber
+          else
+            gh release create latest NewsCast-Studio.apk \
+              --title "NewsCast Studio APK (Latest)" \
+              --notes "Direct Android APK download — tap NewsCast-Studio.apk to download and install."
+          fi
