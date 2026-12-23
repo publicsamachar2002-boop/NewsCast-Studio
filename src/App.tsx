@@ -25,10 +25,12 @@ import {
   computeSyncedCuePoints,
   getAudioDurationsFromCues,
 } from './engine/audioAnalyzer';
+import { Share2 } from 'lucide-react';
 import { captureCurrentFramePng } from './engine/exporter';
 import { CanvasStage } from './components/CanvasStage';
 import { InspectorPanels, StudioTab } from './components/InspectorPanels';
 import { ExportModal } from './components/ExportModal';
+import { AppShareModal } from './components/AppShareModal';
 
 const STORAGE_KEY = 'newscast-studio-project-v1';
 
@@ -74,6 +76,7 @@ export default function App() {
   const [isLooping, setIsLooping] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [shareAppOpen, setShareAppOpen] = useState(false);
   const [audioTrack, setAudioTrack] = useState<AnalyzedAudioTrack | null>(null);
   const [audioAnalyzing, setAudioAnalyzing] = useState(false);
   const [audioError, setAudioError] = useState('');
@@ -681,12 +684,13 @@ export default function App() {
         handleToggleFullscreen();
       } else if (e.key === 'Escape') {
         if (exportOpen) setExportOpen(false);
+        else if (shareAppOpen) setShareAppOpen(false);
         else if (isFullscreen) setIsFullscreen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay, handleNextSlide, handlePrevSlide, handleToggleFullscreen, exportOpen, isFullscreen]);
+  }, [handleTogglePlay, handleNextSlide, handlePrevSlide, handleToggleFullscreen, exportOpen, shareAppOpen, isFullscreen]);
 
   return (
     <div className="flex h-[100dvh] w-full max-w-full flex-col overflow-hidden bg-[#0B0E14] text-[#F1F5F9]">
@@ -726,8 +730,18 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: 1 primary action button */}
-        <div className="order-2 flex items-center py-2 lg:order-3 lg:py-0 shrink-0">
+        {/* Zone 3: Install/Share App + Export Video */}
+        <div className="order-2 flex items-center gap-1.5 sm:gap-2 py-2 lg:order-3 lg:py-0 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShareAppOpen(true)}
+            aria-label="Install or Share App"
+            title="Install or Share App"
+            className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-[#171E2E] px-2.5 py-1.5 lg:px-3 lg:py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            <Share2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline">Install / Share</span>
+          </button>
           <button
             type="button"
             onClick={() => setExportOpen(true)}
@@ -833,6 +847,12 @@ export default function App() {
         slideImages={slideImages}
         onUpdateProject={handleUpdateProject}
         onClose={() => setExportOpen(false)}
+      />
+
+      {/* Install & Share App Modal */}
+      <AppShareModal
+        open={shareAppOpen}
+        onClose={() => setShareAppOpen(false)}
       />
     </div>
   );

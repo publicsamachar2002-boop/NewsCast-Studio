@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#171E2E" />
+      <stop offset="55%" stop-color="#0B0E14" />
+      <stop offset="100%" stop-color="#1E0C16" />
+    </linearGradient>
+    <linearGradient id="crimson" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F43F5E" />
+      <stop offset="100%" stop-color="#BE123C" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bg)" />
+  <rect x="18" y="18" width="476" height="476" rx="94" fill="none" stroke="#E11D48" stroke-opacity="0.35" stroke-width="6" />
+  <!-- Broadcast signal arcs -->
+  <path d="M138 312 A136 136 0 0 1 138 148" fill="none" stroke="#F59E0B" stroke-width="20" stroke-linecap="round" opacity="0.9" />
+  <path d="M374 148 A136 136 0 0 1 374 312" fill="none" stroke="#F59E0B" stroke-width="20" stroke-linecap="round" opacity="0.9" />
+  <!-- Crimson video frame -->
+  <rect x="156" y="150" width="200" height="160" rx="34" fill="url(#crimson)" />
+  <!-- White play triangle -->
+  <polygon points="234,196 234,264 294,230" fill="#FFFFFF" />
+  <!-- Live ticker bars below -->
+  <rect x="116" y="352" width="280" height="28" rx="14" fill="#1E293B" />
+  <rect x="116" y="352" width="112" height="28" rx="14" fill="#E11D48" />
+  <rect x="244" y="361" width="128" height="10" rx="5" fill="#F8FAFC" opacity="0.85" />
+  <rect x="156" y="398" width="200" height="16" rx="8" fill="#F59E0B" opacity="0.9" />
+</svg>
