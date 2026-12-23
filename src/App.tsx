@@ -689,23 +689,23 @@ export default function App() {
   }, [handleTogglePlay, handleNextSlide, handlePrevSlide, handleToggleFullscreen, exportOpen, isFullscreen]);
 
   return (
-    <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#0B0E14] text-[#F1F5F9]">
-      {/* Top Bar Contract: Single row, 3 zones separated by gap-8 */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-8 border-b border-slate-800/90 bg-[#0F131C] px-4 lg:px-6">
-        {/* Zone 1: Single-element brand wordmark */}
+    <div className="flex h-[100dvh] w-full max-w-full flex-col overflow-hidden bg-[#0B0E14] text-[#F1F5F9]">
+      {/* Top Bar: Clean 2-row compact bar on mobile, single-row 3-zone bar on desktop */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between border-b border-slate-800/90 bg-[#0F131C] px-3 pt-[env(safe-area-inset-top)] lg:h-14 lg:flex-nowrap lg:gap-8 lg:px-6 lg:pt-0">
+        {/* Zone 1: Brand wordmark */}
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
             setActiveTab('editor');
           }}
-          className="font-[family-name:var(--font-display)] text-xl font-extrabold tracking-wide text-white whitespace-nowrap shrink-0"
+          className="order-1 py-2.5 lg:py-0 font-[family-name:var(--font-display)] text-lg sm:text-xl font-extrabold tracking-wide text-white whitespace-nowrap shrink-0"
         >
           NewsCast Studio
         </a>
 
-        {/* Zone 2: 4 clean single-line navigation tabs */}
-        <nav className="flex items-center gap-4 sm:gap-6 overflow-x-auto no-scrollbar">
+        {/* Zone 2: 4 clean single-line navigation tabs (full-width row on mobile) */}
+        <nav className="order-3 flex w-full items-center justify-between border-t border-slate-800/70 lg:order-2 lg:w-auto lg:justify-center lg:gap-6 lg:border-t-0">
           {NAV_TABS.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -713,7 +713,7 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative py-4 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`relative flex-1 lg:flex-none py-2.5 lg:py-4 text-center text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active ? 'text-white' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -727,11 +727,11 @@ export default function App() {
         </nav>
 
         {/* Zone 3: 1 primary action button */}
-        <div className="flex items-center shrink-0">
+        <div className="order-2 flex items-center py-2 lg:order-3 lg:py-0 shrink-0">
           <button
             type="button"
             onClick={() => setExportOpen(true)}
-            className="rounded-md bg-[#E11D48] px-4 py-2 text-xs font-semibold text-white hover:bg-[#BE123C] transition-colors whitespace-nowrap shrink-0"
+            className="rounded-md bg-[#E11D48] px-3 py-1.5 lg:px-4 lg:py-2 text-xs font-semibold text-white hover:bg-[#BE123C] transition-colors whitespace-nowrap shrink-0"
           >
             Export Video
           </button>
@@ -739,9 +739,9 @@ export default function App() {
       </header>
 
       {/* Main Studio Workspace */}
-      <main className="flex flex-1 min-h-0 flex-col-reverse lg:flex-row overflow-hidden">
-        {/* Left Inspector Sidebar */}
-        <aside className="studio-scroll h-[38dvh] max-h-[38dvh] lg:h-auto lg:max-h-none lg:w-[372px] shrink-0 overflow-y-auto border-t lg:border-t-0 lg:border-r border-slate-800/90 bg-[#10151F] p-4 lg:p-5">
+      <main className="flex flex-1 min-h-0 min-w-0 w-full flex-col-reverse lg:flex-row overflow-hidden">
+        {/* Left Inspector Sidebar (bottom scrollable sheet on mobile) */}
+        <aside className="studio-scroll h-[38dvh] max-h-[38dvh] w-full min-w-0 lg:h-auto lg:max-h-none lg:w-[372px] shrink-0 overflow-y-auto overflow-x-hidden border-t lg:border-t-0 lg:border-r border-slate-800/90 bg-[#10151F] p-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] lg:p-5">
           <InspectorPanels
             activeTab={activeTab}
             project={project}

@@ -12,12 +12,31 @@ export type AnimationDirection =
 
 export type AnimationMode = 'auto-mix' | 'four-way' | AnimationDirection;
 
-export type ThemeId =
-  | 'prime-bulletin'
-  | 'breaking-red'
-  | 'market-desk'
-  | 'editorial-light'
-  | 'midnight-gold';
+export type BackgroundCategory =
+  | 'newsroom'
+  | 'vibrant'
+  | 'tech'
+  | 'cinematic'
+  | 'warm'
+  | 'light';
+
+export type BackgroundPattern =
+  | 'globe-grid'
+  | 'studio-rays'
+  | 'diagonal-stripes'
+  | 'concentric-radar'
+  | 'perspective-floor'
+  | 'soft-bokeh'
+  | 'wave-ribbons'
+  | 'hex-lattice'
+  | 'prism-beams'
+  | 'starfield-drift'
+  | 'aurora-curtain'
+  | 'halftone-matrix';
+
+export type BackgroundMode = 'single' | 'rotate';
+
+export type ThemeId = string;
 
 export type SplitMode = 'smart' | 'line' | 'paragraph' | 'sentence';
 
@@ -44,6 +63,7 @@ export interface Slide {
   imageId?: string;
   imageFit?: SlideImageFit;
   imageKenBurns?: boolean;
+  themeId?: ThemeId; // optional per-slide background override
 }
 
 export interface FxSettings {
@@ -54,12 +74,14 @@ export interface FxSettings {
   gridMotion: boolean;
   cameraDrift: boolean;
   showTicker: boolean;
+  showTopTicker: boolean;
   showTopBug: boolean;
   showProgressBar: boolean;
   showClock: boolean;
   vignette: boolean;
   audioReactive: boolean;
   tickerSpeed: number; // pixels per second base (60 - 220)
+  topTickerScale: number; // 0.9 - 1.65
   fontScale: number; // 0.75 - 1.35
   transitionSpeed: number; // 0.4 - 1.6 seconds
   textShadowGlow: number; // 0 - 1
@@ -86,6 +108,8 @@ export interface BrandingSettings {
   tickerPrefix: string;
   customTicker: string;
   useScriptAsTicker: boolean;
+  topTickerPrefix: string;
+  topTickerText: string;
 }
 
 export interface ProjectState {
@@ -97,19 +121,24 @@ export interface ProjectState {
   fixedSlideDuration: number;
   loopToFill: boolean;
   themeId: ThemeId;
+  backgroundMode: BackgroundMode;
+  backgroundCategory: 'all' | BackgroundCategory;
+  backgroundSeed: number;
   animationMode: AnimationMode;
   customSlides: Slide[] | null;
   fx: FxSettings;
   audio: AudioSettings;
   branding: BrandingSettings;
   exportResolution: '720p' | '1080p';
-  exportFps: 30 | 60;
+  exportFps: 24 | 30 | 60;
 }
 
 export interface BroadcastTheme {
   id: ThemeId;
   name: string;
   description: string;
+  category: BackgroundCategory;
+  pattern: BackgroundPattern;
   bgPrimary: string;
   bgSecondary: string;
   bgAccentGlow: string;

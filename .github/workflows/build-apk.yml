@@ -56,7 +56,7 @@ jobs:
 
       - name: Generate Android project with Capacitor 7
         run: |
-          npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7
           rm -rf android
           npx cap add android
           npx cap sync android

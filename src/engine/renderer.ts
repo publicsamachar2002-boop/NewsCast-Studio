@@ -135,6 +135,360 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+// Deterministic bokeh & star seeds shared across preview and export
+const BOKEH_DISCS = Array.from({ length: 18 }, (_, i) => {
+  const s1 = Math.sin(i * 41.31 + 2.1) * 43758.5453;
+  const s2 = Math.sin(i * 91.73 + 0.7) * 24634.6345;
+  const s3 = Math.sin(i * 23.17 + 3.9) * 19532.3123;
+  return {
+    x: s1 - Math.floor(s1),
+    y: s2 - Math.floor(s2),
+    r: 0.055 + (s3 - Math.floor(s3)) * 0.14,
+    speedX: ((s1 - Math.floor(s1)) - 0.5) * 0.02,
+    speedY: ((s2 - Math.floor(s2)) - 0.5) * 0.015,
+    alpha: 0.05 + (s3 - Math.floor(s3)) * 0.08,
+  };
+});
+
+function drawBackgroundPattern(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  time: number,
+  theme: BroadcastTheme,
+  driftX: number,
+  driftY: number,
+) {
+  const minDim = Math.min(width, height);
+  const strokePrimary = theme.isLight ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.07)';
+  const strokeAccent = theme.gridColor;
+
+  ctx.save();
+
+  switch (theme.pattern) {
+    case 'studio-rays': {
+      const cx = width * 0.5 + driftX * 0.6;
+      const cy = height * 0.45 + driftY * 0.5;
+      const maxR = Math.hypot(width, height) * 0.75;
+      const rays = 16;
+      ctx.translate(cx, cy);
+      ctx.rotate(time * 0.06);
+      for (let i = 0; i < rays; i++) {
+        const a0 = (i / rays) * Math.PI * 2;
+        const a1 = a0 + (Math.PI / rays) * 0.72;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, maxR, a0, a1);
+        ctx.closePath();
+        ctx.fillStyle = i % 2 === 0
+          ? (theme.isLight ? 'rgba(15, 23, 42, 0.04)' : 'rgba(255, 255, 255, 0.038)')
+          : 'transparent';
+        ctx.fill();
+      }
+      ctx.strokeStyle = strokeAccent;
+      ctx.lineWidth = Math.max(1, width * 0.0012);
+      ctx.beginPath();
+      ctx.arc(0, 0, minDim * 0.34, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    }
+
+    case 'diagonal-stripes': {
+      const step = Math.max(52, minDim * 0.095);
+      const shift = (time * 38) % (step * 2);
+      ctx.fillStyle = theme.isLight ? 'rgba(15, 23, 42, 0.04)' : 'rgba(255, 255, 255, 0.035)';
+      const slant = height * 0.55;
+      for (let x = -slant - step * 2 + shift; x < width + slant + step * 2; x += step * 2) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x + step * 0.85, 0);
+        ctx.lineTo(x + step * 0.85 - slant, height);
+        ctx.lineTo(x - slant, height);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Subtle bold accent sweep line
+      ctx.strokeStyle = theme.accent;
+      ctx.globalAlpha = theme.isLight ? 0.1 : 0.18;
+      ctx.lineWidth = Math.max(2, width * 0.003);
+      const lineX = ((time * 130) % (width + slant * 1.4)) - slant * 0.7;
+      ctx.beginPath();
+      ctx.moveTo(lineX, 0);
+      ctx.lineTo(lineX - slant, height);
+      ctx.stroke();
+      break;
+    }
+
+    case 'concentric-radar': {
+      const cx = width * 0.52 + driftX * 0.4;
+      const cy = height * 0.5 + driftY * 0.4;
+      const maxR = Math.hypot(width, height) * 0.55;
+      ctx.strokeStyle = strokeAccent;
+      ctx.lineWidth = Math.max(1.2, width * 0.0014);
+      for (let i = 0; i < 6; i++) {
+        const phase = ((time * 0.16 + i / 6) % 1);
+        const r = phase * maxR;
+        ctx.globalAlpha = (1 - phase) * (theme.isLight ? 0.35 : 0.65);
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(8, r), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = theme.isLight ? 0.16 : 0.25;
+      ctx.beginPath();
+      ctx.moveTo(0, cy);
+      ctx.lineTo(width, cy);
+      ctx.moveTo(cx, 0);
+      ctx.lineTo(cx, height);
+      ctx.stroke();
+      // Rotating radar sweep wedge
+      const angle = time * 0.65;
+      ctx.globalAlpha = theme.isLight ? 0.07 : 0.12;
+      ctx.fillStyle = theme.accent;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, maxR, angle, angle + 0.45);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+
+    case 'perspective-floor': {
+      const horizonY = height * 0.44 + driftY * 0.35;
+      ctx.strokeStyle = theme.accentSecondary;
+      ctx.globalAlpha = theme.isLight ? 0.16 : 0.22;
+      ctx.lineWidth = Math.max(1, width * 0.0013);
+      // Horizon line glow
+      ctx.beginPath();
+      ctx.moveTo(0, horizonY);
+      ctx.lineTo(width, horizonY);
+      ctx.stroke();
+      // Radiating perspective columns
+      const vanishX = width * 0.5 + driftX * 0.4;
+      const cols = 14;
+      ctx.beginPath();
+      for (let i = -cols; i <= cols; i++) {
+        const bx = vanishX + i * (width / 7.5);
+        ctx.moveTo(vanishX, horizonY);
+        ctx.lineTo(bx, height);
+      }
+      // Receding horizontal rows
+      const rows = 9;
+      for (let r = 0; r < rows; r++) {
+        const t = ((r / rows) + (time * 0.22) % (1 / rows));
+        const depth = Math.pow(Math.min(1, t), 2.15);
+        const y = horizonY + depth * (height - horizonY);
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+      }
+      ctx.stroke();
+      break;
+    }
+
+    case 'soft-bokeh': {
+      for (let i = 0; i < BOKEH_DISCS.length; i++) {
+        const b = BOKEH_DISCS[i];
+        const bx = (((b.x + b.speedX * time) % 1) + 1) % 1;
+        const by = (((b.y + b.speedY * time) % 1) + 1) % 1;
+        const pulse = 0.78 + 0.22 * Math.sin(time * 0.9 + i * 1.7);
+        ctx.globalAlpha = b.alpha * pulse * (theme.isLight ? 1.15 : 1);
+        ctx.fillStyle = i % 2 === 0 ? theme.accent : theme.accentSecondary;
+        ctx.beginPath();
+        ctx.arc(bx * width, by * height, b.r * minDim, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+
+    case 'wave-ribbons': {
+      const waveCount = 4;
+      for (let w = 0; w < waveCount; w++) {
+        const baseY = height * (0.28 + w * 0.17);
+        const amp = minDim * (0.045 + w * 0.012);
+        const freq = 0.0042 + w * 0.001;
+        const speed = (w % 2 === 0 ? 1 : -0.8) * (0.9 + w * 0.15);
+        ctx.beginPath();
+        ctx.moveTo(0, height);
+        for (let x = 0; x <= width; x += Math.max(24, width / 28)) {
+          const y = baseY + Math.sin(x * freq + time * speed + w * 1.4) * amp;
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(width, height);
+        ctx.closePath();
+        ctx.fillStyle = w % 2 === 0 ? theme.accent : theme.accentSecondary;
+        ctx.globalAlpha = theme.isLight ? 0.055 : 0.065;
+        ctx.fill();
+        ctx.strokeStyle = w % 2 === 0 ? theme.accent : theme.accentSecondary;
+        ctx.globalAlpha = theme.isLight ? 0.12 : 0.2;
+        ctx.lineWidth = Math.max(1.5, width * 0.0016);
+        ctx.stroke();
+      }
+      break;
+    }
+
+    case 'hex-lattice': {
+      const r = Math.max(28, minDim * 0.062);
+      const dx = r * 1.5;
+      const dy = r * Math.sqrt(3);
+      const shiftX = (time * 16) % (dx * 2);
+      const shiftY = (time * 9) % dy;
+      ctx.strokeStyle = strokeAccent;
+      ctx.lineWidth = Math.max(1, width * 0.0012);
+      ctx.beginPath();
+      for (let col = -2; col < width / dx + 3; col++) {
+        const cx = col * dx - shiftX;
+        const colOff = (col & 1) ? dy * 0.5 : 0;
+        for (let row = -2; row < height / dy + 3; row++) {
+          const cy = row * dy + colOff - shiftY;
+          for (let s = 0; s < 6; s++) {
+            const ang = (Math.PI / 3) * s;
+            const px = cx + r * 0.92 * Math.cos(ang);
+            const py = cy + r * 0.92 * Math.sin(ang);
+            if (s === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+        }
+      }
+      ctx.stroke();
+      break;
+    }
+
+    case 'prism-beams': {
+      ctx.globalCompositeOperation = theme.isLight ? 'multiply' : 'screen';
+      const beamCount = 5;
+      for (let i = 0; i < beamCount; i++) {
+        const sway = Math.sin(time * (0.28 + i * 0.08) + i * 1.5) * width * 0.18;
+        const topX = width * (0.12 + i * 0.2) + sway;
+        const botX = topX + (i % 2 === 0 ? 1 : -1) * width * 0.22;
+        const bw = width * (0.09 + (i % 3) * 0.03);
+        ctx.fillStyle = i % 2 === 0 ? theme.accent : theme.accentSecondary;
+        ctx.globalAlpha = theme.isLight ? 0.045 : 0.075;
+        ctx.beginPath();
+        ctx.moveTo(topX - bw * 0.4, 0);
+        ctx.lineTo(topX + bw * 0.4, 0);
+        ctx.lineTo(botX + bw, height);
+        ctx.lineTo(botX - bw, height);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.globalCompositeOperation = 'source-over';
+      break;
+    }
+
+    case 'starfield-drift': {
+      const cx = width * 0.5;
+      const cy = height * 0.5;
+      for (let i = 0; i < PARTICLES.length; i++) {
+        const p = PARTICLES[i];
+        const z = ((p.y * 1.3 + time * (0.12 + p.alpha * 0.18)) % 1) + 0.08;
+        const sx = cx + (p.x - 0.5) * width * (1.25 / z);
+        const sy = cy + (((p.size / 6) - 0.5) * height) * (1.15 / z);
+        if (sx < -20 || sx > width + 20 || sy < -20 || sy > height + 20) continue;
+        const sr = Math.max(1.2, (1 - z) * minDim * 0.0085 + 0.8);
+        ctx.globalAlpha = Math.min(0.85, (1 - z * 0.65) * 0.75);
+        ctx.fillStyle = i % 3 === 0 ? theme.accentSecondary : theme.particleColor;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+
+    case 'aurora-curtain': {
+      for (let i = 0; i < 4; i++) {
+        const cx = width * (0.18 + i * 0.22) + Math.sin(time * 0.24 + i * 1.9) * width * 0.1;
+        const bandW = width * 0.28;
+        const grad = ctx.createLinearGradient(cx - bandW, 0, cx + bandW, height);
+        grad.addColorStop(0, 'transparent');
+        grad.addColorStop(0.5, i % 2 === 0 ? theme.accent : theme.accentSecondary);
+        grad.addColorStop(1, 'transparent');
+        ctx.globalAlpha = theme.isLight ? 0.09 : 0.16;
+        ctx.fillStyle = grad;
+        ctx.fillRect(cx - bandW, 0, bandW * 2, height);
+      }
+      break;
+    }
+
+    case 'halftone-matrix': {
+      const step = Math.max(30, Math.round(minDim / 15));
+      const cols = Math.ceil(width / step) + 1;
+      const rows = Math.ceil(height / step) + 1;
+      ctx.fillStyle = theme.accentSecondary;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const x = c * step + step * 0.5;
+          const y = r * step + step * 0.5;
+          const wave = Math.sin(c * 0.45 + r * 0.35 - time * 1.8) * 0.5 + 0.5;
+          const rad = (1.2 + wave * 3.8) * (minDim / 720);
+          ctx.globalAlpha = (theme.isLight ? 0.07 : 0.1) + wave * (theme.isLight ? 0.08 : 0.14);
+          ctx.beginPath();
+          ctx.arc(x, y, rad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      break;
+    }
+
+    case 'globe-grid':
+    default: {
+      ctx.strokeStyle = strokeAccent;
+      ctx.lineWidth = Math.max(1, width * 0.0012);
+
+      const gridStep = Math.max(48, Math.round(minDim / 10));
+      const offsetX = (time * 14) % gridStep;
+      const offsetY = (time * 7) % gridStep;
+
+      ctx.beginPath();
+      for (let x = -gridStep + offsetX; x < width + gridStep; x += gridStep) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, height);
+      }
+      for (let y = -gridStep + offsetY; y < height + gridStep; y += gridStep) {
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+      }
+      ctx.stroke();
+
+      // Rotating subtle broadcast globe meridian rings
+      const cx = width * 0.78 + driftX * 0.5;
+      const cy = height * 0.48 + driftY * 0.5;
+      const r = minDim * 0.42;
+      ctx.strokeStyle = strokePrimary;
+      ctx.lineWidth = Math.max(1.2, width * 0.0015);
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.72, time * 0.12, time * 0.12 + Math.PI * 1.45);
+      ctx.stroke();
+
+      for (let m = 0; m < 3; m++) {
+        const phase = ((time * 0.1 + m / 3) % 1) * Math.PI;
+        const rx = Math.max(4, Math.abs(Math.cos(phase)) * r);
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, r, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Sweeping diagonal broadcast light ribbon
+      ctx.fillStyle = theme.isLight ? 'rgba(220, 38, 38, 0.04)' : 'rgba(255, 255, 255, 0.03)';
+      const ribbonX = ((time * 95) % (width + height * 1.2)) - height * 0.6;
+      ctx.beginPath();
+      ctx.moveTo(ribbonX, 0);
+      ctx.lineTo(ribbonX + width * 0.12, 0);
+      ctx.lineTo(ribbonX + width * 0.12 - height * 0.45, height);
+      ctx.lineTo(ribbonX - height * 0.45, height);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+  }
+
+  ctx.restore();
+}
+
 function drawBackground(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -183,66 +537,13 @@ function drawBackground(
   ctx.fillStyle = spot2;
   ctx.fillRect(0, 0, width, height);
 
-  // Broadcast newsroom motion grid & globe wireframe arcs
+  // Distinct animated procedural background pattern for each of the 56 themes
   if (fx.gridMotion) {
-    ctx.save();
-    ctx.strokeStyle = theme.gridColor;
-    ctx.lineWidth = Math.max(1, width * 0.0012);
-
-    const gridStep = Math.max(48, Math.round(Math.min(width, height) / 10));
-    const offsetX = (time * 14) % gridStep;
-    const offsetY = (time * 7) % gridStep;
-
-    ctx.beginPath();
-    for (let x = -gridStep + offsetX; x < width + gridStep; x += gridStep) {
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, height);
-    }
-    for (let y = -gridStep + offsetY; y < height + gridStep; y += gridStep) {
-      ctx.moveTo(0, y);
-      ctx.lineTo(width, y);
-    }
-    ctx.stroke();
-
-    // Rotating subtle broadcast globe meridian rings
-    const cx = width * 0.78 + driftX * 0.5;
-    const cy = height * 0.48 + driftY * 0.5;
-    const r = Math.min(width, height) * 0.42;
-    ctx.strokeStyle = theme.isLight ? 'rgba(15, 23, 42, 0.07)' : 'rgba(255, 255, 255, 0.065)';
-    ctx.lineWidth = Math.max(1.2, width * 0.0015);
-
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.72, time * 0.12, time * 0.12 + Math.PI * 1.45);
-    ctx.stroke();
-
-    for (let m = 0; m < 3; m++) {
-      const phase = ((time * 0.1 + m / 3) % 1) * Math.PI;
-      const rx = Math.max(4, Math.abs(Math.cos(phase)) * r);
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx, r, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    // Sweeping diagonal broadcast light ribbons
-    ctx.fillStyle = theme.isLight ? 'rgba(220, 38, 38, 0.04)' : 'rgba(255, 255, 255, 0.03)';
-    const ribbonX = ((time * 95) % (width + height * 1.2)) - height * 0.6;
-    ctx.beginPath();
-    ctx.moveTo(ribbonX, 0);
-    ctx.lineTo(ribbonX + width * 0.12, 0);
-    ctx.lineTo(ribbonX + width * 0.12 - height * 0.45, height);
-    ctx.lineTo(ribbonX - height * 0.45, height);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.restore();
+    drawBackgroundPattern(ctx, width, height, time, theme, driftX, driftY);
   }
 
   // Drifting ambient studio particles
-  if (fx.particles) {
+  if (fx.particles && theme.pattern !== 'starfield-drift') {
     ctx.save();
     const scale = Math.min(width, height) / 720;
     for (let i = 0; i < PARTICLES.length; i++) {
@@ -350,7 +651,8 @@ function drawTopBug(
   const isVertical = height > width * 1.15;
   const unit = Math.min(width, height);
   const padX = isVertical ? width * 0.065 : width * 0.045;
-  const padY = isVertical ? height * 0.042 : height * 0.048;
+  const topTickerOffset = getTopTickerHeight(width, height, fx);
+  const padY = topTickerOffset + (isVertical ? height * 0.024 : height * 0.028);
   const barH = Math.max(30, unit * (isVertical ? 0.068 : 0.064));
   const fontSize = Math.max(13, barH * 0.48);
 
@@ -556,6 +858,103 @@ function drawBottomTicker(
   }
 }
 
+function getTopTickerHeight(width: number, height: number, fx: FxSettings): number {
+  if (!fx.showTopTicker) return 0;
+  const isVertical = height > width * 1.15;
+  const unit = Math.min(width, height);
+  const scale = Math.max(0.85, Math.min(1.7, fx.topTickerScale ?? 1.25));
+  return Math.max(44, Math.round(unit * (isVertical ? 0.088 : 0.112) * (scale / 1.25)));
+}
+
+function drawTopTicker(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  globalTime: number,
+  theme: BroadcastTheme,
+  fx: FxSettings,
+  branding: BrandingSettings,
+  fallbackTickerText: string,
+) {
+  if (!fx.showTopTicker) return;
+  const unit = Math.min(width, height);
+  const barH = getTopTickerHeight(width, height, fx);
+  const accentH = Math.max(3, Math.round(barH * 0.065));
+  const rawText = (branding.topTickerText || '').trim() || fallbackTickerText;
+  if (!rawText) return;
+
+  ctx.save();
+
+  // High-contrast top broadcast ribbon
+  ctx.fillStyle = theme.tickerBg;
+  ctx.fillRect(0, 0, width, barH);
+
+  // Subtle top tint sheen for depth
+  const sheen = ctx.createLinearGradient(0, 0, 0, barH);
+  sheen.addColorStop(0, 'rgba(255,255,255,0.08)');
+  sheen.addColorStop(1, 'rgba(0,0,0,0.18)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, width, barH);
+
+  // Bold bottom rule separating scrolling headline strip from video stage
+  ctx.fillStyle = theme.accentSecondary;
+  ctx.fillRect(0, barH - accentH, width, accentH);
+
+  const prefix = (branding.topTickerPrefix || '').trim().toUpperCase();
+  let prefixW = 0;
+  const prefixFontSize = Math.max(15, Math.round(barH * 0.48));
+  if (prefix) {
+    ctx.font = `800 ${prefixFontSize}px ${FONT_DISPLAY}`;
+    prefixW = ctx.measureText(prefix).width + prefixFontSize * 1.65;
+  }
+
+  // Big, bold scrolling letters clipped cleanly inside the top strip
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(prefixW, 0, width - prefixW, barH - accentH);
+  ctx.clip();
+
+  const textFontSize = Math.max(20, Math.round(barH * 0.62));
+  ctx.font = `800 ${textFontSize}px ${FONT_DISPLAY}`;
+  const displayText = rawText.replace(/\s+/g, ' ').trim();
+  const segment = `${displayText}   ★   `;
+  const segW = Math.max(180, ctx.measureText(segment).width);
+  const speedPx = fx.tickerSpeed * 1.12 * (unit / 720);
+  const scrollOffset = (globalTime * speedPx) % segW;
+
+  ctx.fillStyle = theme.tickerText;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  let drawX = prefixW - scrollOffset;
+  const textCenterY = (barH - accentH) * 0.54;
+  while (drawX < width + segW) {
+    ctx.fillText(segment, drawX, textCenterY);
+    drawX += segW;
+  }
+  ctx.restore();
+
+  // Optional pinned left angled label if user typed a prefix
+  if (prefix && prefixW > 0) {
+    ctx.fillStyle = theme.accent;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(prefixW + barH * 0.2, 0);
+    ctx.lineTo(prefixW - barH * 0.08, barH - accentH);
+    ctx.lineTo(0, barH - accentH);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = theme.textOnAccent;
+    ctx.font = `800 ${prefixFontSize}px ${FONT_DISPLAY}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(prefix, prefixFontSize * 0.62, textCenterY);
+  }
+
+  ctx.restore();
+}
+
 function drawSlideContent(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -579,9 +978,11 @@ function drawSlideContent(
 
   const motion = computeMotion(slide.animation, enterProgress, exitProgress, width, height);
 
-  // Safe interior region excluding top bug and bottom ticker
+  // Safe interior region excluding top scrolling bar, top bug, and bottom ticker
   const padX = isVertical ? width * 0.075 : width * 0.065;
-  const topSafe = fx.showTopBug ? (isVertical ? height * 0.13 : height * 0.16) : height * 0.08;
+  const topTickerH = getTopTickerHeight(width, height, fx);
+  const topSafe =
+    topTickerH + (fx.showTopBug ? (isVertical ? height * 0.11 : height * 0.13) : height * 0.055);
   const bottomSafe = fx.showTicker ? (isVertical ? height * 0.14 : height * 0.17) : height * 0.09;
   const availH = height - topSafe - bottomSafe;
   const maxContentW = width - padX * 2;
@@ -1061,6 +1462,7 @@ export function renderBroadcastFrame(params: RenderParams) {
     ctx.fillRect(0, 0, width, height);
     ctx.restore();
   }
+  drawTopTicker(ctx, width, height, globalTime, theme, fx, branding, tickerText);
   drawTopBug(ctx, width, height, globalTime, theme, fx, branding);
   drawAudioEqualizer(ctx, width, height, globalTime, theme, fx, audioLevel);
   drawBottomTicker(ctx, width, height, globalTime, totalDuration, theme, fx, branding, tickerText);

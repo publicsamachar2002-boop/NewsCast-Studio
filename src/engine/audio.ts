@@ -64,6 +64,36 @@ export class BroadcastAudioEngine {
     return this.streamDest.stream;
   }
 
+  public async ensureResumed(): Promise<void> {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      try {
+        await Promise.race([
+          ctx.resume(),
+          new Promise((r) => window.setTimeout(r, 400)),
+        ]);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public startSilentKeepalive(): OscillatorNode | null {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.streamDest) return null;
+    try {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      g.gain.value = 0.00001; // inaudible keepalive for MediaRecorder clocks
+      osc.connect(g).connect(this.streamDest);
+      osc.start(ctx.currentTime);
+      return osc;
+    } catch {
+      return null;
+    }
+  }
+
   public startExternalBufferForExport(
     buffer: AudioBuffer,
     volume: number,

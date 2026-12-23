@@ -9,6 +9,7 @@ import {
   Music,
   Plus,
   RotateCcw,
+  Shuffle,
   Trash2,
   Upload,
   Volume2,
@@ -18,6 +19,7 @@ import {
   AnimationDirection,
   AnimationMode,
   AudioSettings,
+  BackgroundCategory,
   BrandingSettings,
   DIRECTION_LIST,
   FxSettings,
@@ -30,7 +32,12 @@ import {
   SplitMode,
   ThemeId,
 } from '../types';
-import { SAMPLE_TEMPLATES, THEME_LIST } from '../data/presets';
+import {
+  BACKGROUND_CATEGORIES,
+  SAMPLE_TEMPLATES,
+  THEME_LIST,
+  resolveSlideTheme,
+} from '../data/presets';
 import {
   AnalyzedAudioTrack,
   AudioSensitivity,
@@ -162,6 +169,7 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const multiImageInputRef = React.useRef<HTMLInputElement | null>(null);
   const [uploadTargetIdx, setUploadTargetIdx] = React.useState<number | null>(null);
+  const [bgFilter, setBgFilter] = React.useState<'all' | BackgroundCategory>('all');
   const singleImageInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -486,9 +494,9 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
                 </div>
                 <input
                   type="range"
-                  min={15}
-                  max={600}
-                  step={15}
+                  min={10}
+                  max={900}
+                  step={5}
                   value={project.targetDuration}
                   onChange={(e) =>
                     onUpdateProject({
@@ -594,6 +602,28 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
               />
             </div>
           )}
+          <div className="grid grid-cols-2 gap-2.5 pt-1">
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Top Scroll Label</label>
+              <input
+                type="text"
+                value={project.branding.topTickerPrefix}
+                onChange={(e) => onUpdateBranding({ topTickerPrefix: e.target.value })}
+                placeholder="Optional (none)"
+                className="w-full rounded-md border border-slate-700/80 bg-[#0B0E14] px-2.5 py-1.5 text-xs text-slate-100 focus:border-[#E11D48] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Top Scroll Text</label>
+              <input
+                type="text"
+                value={project.branding.topTickerText}
+                onChange={(e) => onUpdateBranding({ topTickerText: e.target.value })}
+                placeholder="Auto from script"
+                className="w-full rounded-md border border-slate-700/80 bg-[#0B0E14] px-2.5 py-1.5 text-xs text-slate-100 focus:border-[#E11D48] focus:outline-none"
+              />
+            </div>
+          </div>
         </section>
       </div>
     );
@@ -607,34 +637,155 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
 
     return (
       <div className="space-y-6">
-        {/* Broadcast Themes */}
-        <section>
-          <h2 className="text-xs font-semibold text-slate-300 mb-2.5">Broadcast Theme</h2>
-          <div className="space-y-2">
-            {THEME_LIST.map((theme) => {
+        {/* 56 Video Backgrounds with Auto-Rotate */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-semibold text-slate-200">
+                Video Backgrounds ({THEME_LIST.length})
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                {project.backgroundMode === 'rotate'
+                  ? 'Har slide par naya background auto-change hoga'
+                  : 'Ek hi selected background poori video par'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const pool =
+                  bgFilter === 'all'
+                    ? THEME_LIST
+                    : THEME_LIST.filter((t) => t.category === bgFilter);
+                const pick = pool[Math.floor(Math.random() * pool.length)] ?? THEME_LIST[0];
+                onUpdateProject({
+                  themeId: pick.id,
+                  backgroundSeed: (project.backgroundSeed || 0) + 1 + Math.floor(Math.random() * 19),
+                });
+              }}
+              className="flex items-center gap-1 rounded-md border border-slate-700 bg-[#151B27] px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-[#E11D48] hover:text-white transition-colors shrink-0"
+              title="Shuffle background order"
+            >
+              <Shuffle className="h-3 w-3" />
+              Shuffle
+            </button>
+          </div>
+
+          {/* Mode Toggle: Auto-Rotate vs Single */}
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#151B27] p-1">
+            <button
+              type="button"
+              onClick={() => onUpdateProject({ backgroundMode: 'rotate' })}
+              className={`rounded-md py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                project.backgroundMode === 'rotate'
+                  ? 'bg-[#E11D48] text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Auto-Rotate (All)
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateProject({ backgroundMode: 'single' })}
+              className={`rounded-md py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                project.backgroundMode === 'single'
+                  ? 'bg-slate-700 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Single Background
+            </button>
+          </div>
+
+          {/* Category Filter + Auto-Rotate Pool */}
+          <div className="flex flex-wrap gap-1">
+            {BACKGROUND_CATEGORIES.map((cat) => {
+              const selected = bgFilter === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => {
+                    setBgFilter(cat.id);
+                    if (project.backgroundMode === 'rotate') {
+                      onUpdateProject({ backgroundCategory: cat.id });
+                    }
+                  }}
+                  className={`rounded px-2 py-1 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                    selected
+                      ? 'bg-slate-200 text-slate-900 font-semibold'
+                      : 'bg-[#151B27] text-slate-400 border border-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {project.backgroundMode === 'rotate' && (
+            <div className="flex items-center justify-between gap-2 rounded-md border border-slate-800 bg-[#0B0E14] px-2.5 py-1.5 text-[11px]">
+              <span className="text-slate-400">Rotate Pool:</span>
+              <select
+                value={project.backgroundCategory}
+                onChange={(e) =>
+                  onUpdateProject({
+                    backgroundCategory: e.target.value as 'all' | BackgroundCategory,
+                  })
+                }
+                className="bg-transparent text-slate-200 font-medium focus:outline-none"
+              >
+                {BACKGROUND_CATEGORIES.map((c) => (
+                  <option key={c.id} value={c.id} className="bg-[#0B0E14] text-slate-100">
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Scrollable 2-column Swatch Grid of all 56 Backgrounds */}
+          <div className="studio-scroll grid max-h-[340px] grid-cols-2 gap-1.5 overflow-y-auto pr-1">
+            {THEME_LIST.filter((t) => bgFilter === 'all' || t.category === bgFilter).map((theme) => {
               const active = project.themeId === theme.id;
               return (
                 <button
                   key={theme.id}
                   type="button"
-                  onClick={() => onUpdateProject({ themeId: theme.id as ThemeId })}
-                  className={`flex w-full items-center gap-3 rounded-md border p-2.5 text-left transition-colors ${
+                  onClick={() =>
+                    onUpdateProject({
+                      themeId: theme.id as ThemeId,
+                      backgroundMode: 'single',
+                    })
+                  }
+                  className={`group overflow-hidden rounded-md border text-left transition-colors ${
                     active
-                      ? 'border-[#E11D48] bg-[#E11D48]/10'
+                      ? 'border-[#E11D48] ring-1 ring-[#E11D48]/60 bg-[#E11D48]/10'
                       : 'border-slate-800 bg-[#151B27] hover:border-slate-600'
                   }`}
                 >
                   <div
-                    className="flex h-10 w-14 shrink-0 items-end overflow-hidden rounded border border-white/10"
+                    className="relative h-11 w-full overflow-hidden"
                     style={{
-                      background: `linear-gradient(135deg, ${theme.bgPrimary}, ${theme.bgSecondary})`,
+                      background: `radial-gradient(circle at 22% 28%, ${theme.bgAccentGlow}, transparent 62%), linear-gradient(135deg, ${theme.bgPrimary}, ${theme.bgSecondary})`,
                     }}
                   >
-                    <div className="h-2.5 w-full" style={{ backgroundColor: theme.accent }} />
+                    <div
+                      className="absolute bottom-0 left-0 right-0 h-1.5"
+                      style={{ backgroundColor: theme.accent }}
+                    />
+                    <span
+                      className="absolute top-1 right-1 h-2 w-2 rounded-full border border-white/25"
+                      style={{ backgroundColor: theme.accentSecondary }}
+                    />
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-100">{theme.name}</div>
-                    <div className="text-[11px] text-slate-400 leading-snug">{theme.description}</div>
+                  <div className="px-2 py-1.5">
+                    <div className="truncate text-[11px] font-semibold text-slate-100">
+                      {theme.name}
+                    </div>
+                    <div className="truncate text-[9px] text-slate-400">
+                      {theme.description}
+                    </div>
                   </div>
                 </button>
               );
@@ -737,6 +888,21 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
           </div>
           <div>
             <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+              <span>Top Scroll Text Size</span>
+              <span className="font-mono tabular-nums">{Math.round((project.fx.topTickerScale ?? 1.25) * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0.9}
+              max={1.65}
+              step={0.05}
+              value={project.fx.topTickerScale ?? 1.25}
+              onChange={(e) => onUpdateFx({ topTickerScale: Number(e.target.value) })}
+              className="w-full"
+            />
+          </div>
+          <div>
+            <div className="flex justify-between text-[11px] text-slate-400 mb-1">
               <span>Panel Shadow Depth</span>
               <span className="font-mono tabular-nums">{Math.round(project.fx.textShadowGlow * 100)}%</span>
             </div>
@@ -820,6 +986,12 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
               label="Studio Timecode Clock"
               checked={project.fx.showClock}
               onChange={(next) => onUpdateFx({ showClock: next })}
+            />
+            <ToggleRow
+              label="Top Big Scrolling Text"
+              hint="Large bold scrolling headline strip across the top"
+              checked={project.fx.showTopTicker}
+              onChange={(next) => onUpdateFx({ showTopTicker: next })}
             />
             <ToggleRow
               label="Bottom Scrolling Ticker"
@@ -1238,6 +1410,36 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
                     aria-label="Slide duration seconds"
                     className="rounded border border-slate-700/80 bg-[#0B0E14] px-1.5 py-1 font-mono text-[11px] text-slate-200 focus:border-[#E11D48] focus:outline-none"
                   />
+                </div>
+
+                {/* Optional Per-Slide Background Override */}
+                <div className="flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0 rounded-sm border border-white/15"
+                    style={{
+                      background: `linear-gradient(135deg, ${resolveSlideTheme(project, slide, idx).bgPrimary}, ${resolveSlideTheme(project, slide, idx).accent})`,
+                    }}
+                  />
+                  <select
+                    value={slide.themeId ?? ''}
+                    onChange={(e) =>
+                      onUpdateSlide(idx, {
+                        themeId: e.target.value ? e.target.value : undefined,
+                      })
+                    }
+                    aria-label="Slide background style"
+                    className="w-full rounded border border-slate-700/80 bg-[#0B0E14] px-1.5 py-1 text-[11px] text-slate-300 focus:border-[#E11D48] focus:outline-none"
+                  >
+                    <option value="">
+                      BG: Auto ({resolveSlideTheme(project, { themeId: undefined }, idx).name})
+                    </option>
+                    {THEME_LIST.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.category})
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
             );
