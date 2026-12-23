@@ -62,6 +62,328 @@ jobs:
           npx cap sync android
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
 
+      - name: Inject Native Gallery Saver and Direct Social Share Bridge
+        shell: bash
+        run: |
+          mkdir -p android/app/src/main/java/com/newscast/studio
+
+          cat << 'JAVA_EOF' > android/app/src/main/java/com/newscast/studio/MainActivity.java
+          package com.newscast.studio;
+
+          import android.content.ClipData;
+          import android.content.ContentResolver;
+          import android.content.ContentValues;
+          import android.content.Intent;
+          import android.media.MediaScannerConnection;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebView;
+          import androidx.core.content.FileProvider;
+          import com.getcapacitor.BridgeActivity;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import org.json.JSONObject;
+
+          public class MainActivity extends BridgeActivity {
+              private boolean nativeBridgeAdded = false;
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  attachNativeBridge();
+              }
+
+              @Override
+              public void onStart() {
+                  super.onStart();
+                  attachNativeBridge();
+              }
+
+              private void attachNativeBridge() {
+                  if (nativeBridgeAdded) return;
+                  if (this.bridge != null && this.bridge.getWebView() != null) {
+                      WebView webView = this.bridge.getWebView();
+                      webView.addJavascriptInterface(new NewsCastNativeBridge(this), "NewsCastNative");
+                      nativeBridgeAdded = true;
+                  }
+              }
+
+              public static class NewsCastNativeBridge {
+                  private final BridgeActivity activity;
+
+                  public NewsCastNativeBridge(BridgeActivity activity) {
+                      this.activity = activity;
+                  }
+
+                  private File getCacheFolder() {
+                      File folder = new File(activity.getCacheDir(), "NewsCast-Studio");
+                      if (!folder.exists()) {
+                          folder.mkdirs();
+                      }
+                      return folder;
+                  }
+
+                  private String safeFilename(String raw) {
+                      String name = new File(raw == null ? "newscast.mp4" : raw).getName();
+                      name = name.replaceAll("[^a-zA-Z0-9._-]", "_");
+                      if (name.isEmpty()) return "newscast.mp4";
+                      return name;
+                  }
+
+                  private String jsonResult(boolean ok, String uri, String displayPath, String error) {
+                      try {
+                          JSONObject obj = new JSONObject();
+                          obj.put("ok", ok);
+                          if (uri != null) obj.put("uri", uri);
+                          if (displayPath != null) obj.put("displayPath", displayPath);
+                          if (error != null) obj.put("error", error);
+                          return obj.toString();
+                      } catch (Exception e) {
+                          return "{\"ok\":false,\"error\":\"json_error\"}";
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public boolean isAvailable() {
+                      return true;
+                  }
+
+                  @JavascriptInterface
+                  public String writeCacheChunk(String filename, String base64Chunk, boolean isFirst) {
+                      try {
+                          File outFile = new File(getCacheFolder(), safeFilename(filename));
+                          if (isFirst && outFile.exists()) {
+                              outFile.delete();
+                          }
+                          byte[] data = Base64.decode(base64Chunk, Base64.DEFAULT);
+                          FileOutputStream fos = new FileOutputStream(outFile, !isFirst);
+                          try {
+                              fos.write(data);
+                              fos.flush();
+                          } finally {
+                              fos.close();
+                          }
+                          return jsonResult(true, null, null, null);
+                      } catch (Exception e) {
+                          return jsonResult(false, null, null, e.getMessage());
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public void clearCacheFile(String filename) {
+                      try {
+                          File f = new File(getCacheFolder(), safeFilename(filename));
+                          if (f.exists()) f.delete();
+                      } catch (Exception ignored) {
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public String saveCacheToGallery(String filename, String mimeType) {
+                      String safeName = safeFilename(filename);
+                      String cleanMime = (mimeType != null && mimeType.contains("webm"))
+                          ? "video/webm"
+                          : "video/mp4";
+                      File srcFile = new File(getCacheFolder(), safeName);
+                      if (!srcFile.exists() || srcFile.length() == 0) {
+                          return jsonResult(false, null, null, "Staged video file not found.");
+                      }
+
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                          ContentResolver resolver = activity.getContentResolver();
+                          Uri insertedUri = null;
+                          try {
+                              ContentValues values = new ContentValues();
+                              values.put(MediaStore.Video.Media.DISPLAY_NAME, safeName);
+                              values.put(MediaStore.Video.Media.MIME_TYPE, cleanMime);
+                              values.put(
+                                  MediaStore.Video.Media.RELATIVE_PATH,
+                                  Environment.DIRECTORY_MOVIES + "/NewsCast-Studio"
+                              );
+                              values.put(MediaStore.Video.Media.IS_PENDING, 1);
+
+                              insertedUri = resolver.insert(
+                                  MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                                  values
+                              );
+                              if (insertedUri == null) {
+                                  return jsonResult(false, null, null, "MediaStore insert failed.");
+                              }
+
+                              InputStream in = new FileInputStream(srcFile);
+                              OutputStream out = resolver.openOutputStream(insertedUri);
+                              if (out == null) {
+                                  in.close();
+                                  resolver.delete(insertedUri, null, null);
+                                  return jsonResult(false, null, null, "Could not open Gallery stream.");
+                              }
+                              byte[] buffer = new byte[65536];
+                              int read;
+                              try {
+                                  while ((read = in.read(buffer)) != -1) {
+                                      out.write(buffer, 0, read);
+                                  }
+                                  out.flush();
+                              } finally {
+                                  in.close();
+                                  out.close();
+                              }
+
+                              ContentValues doneValues = new ContentValues();
+                              doneValues.put(MediaStore.Video.Media.IS_PENDING, 0);
+                              resolver.update(insertedUri, doneValues, null, null);
+
+                              srcFile.delete();
+                              return jsonResult(
+                                  true,
+                                  insertedUri.toString(),
+                                  "Gallery \u2192 Movies/NewsCast-Studio/" + safeName,
+                                  null
+                              );
+                          } catch (Exception e) {
+                              if (insertedUri != null) {
+                                  try {
+                                      resolver.delete(insertedUri, null, null);
+                                  } catch (Exception ignored) {
+                                  }
+                              }
+                              return jsonResult(false, null, null, e.getMessage());
+                          }
+                      } else {
+                          try {
+                              File moviesDir = new File(
+                                  Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                                  "NewsCast-Studio"
+                              );
+                              if (!moviesDir.exists()) moviesDir.mkdirs();
+                              File destFile = new File(moviesDir, safeName);
+                              InputStream in = new FileInputStream(srcFile);
+                              OutputStream out = new FileOutputStream(destFile);
+                              byte[] buffer = new byte[65536];
+                              int read;
+                              try {
+                                  while ((read = in.read(buffer)) != -1) {
+                                      out.write(buffer, 0, read);
+                                  }
+                                  out.flush();
+                              } finally {
+                                  in.close();
+                                  out.close();
+                              }
+
+                              MediaScannerConnection.scanFile(
+                                  activity,
+                                  new String[] { destFile.getAbsolutePath() },
+                                  new String[] { cleanMime },
+                                  null
+                              );
+
+                              Uri shareUri = FileProvider.getUriForFile(
+                                  activity,
+                                  activity.getPackageName() + ".fileprovider",
+                                  destFile
+                              );
+                              srcFile.delete();
+                              return jsonResult(
+                                  true,
+                                  shareUri.toString(),
+                                  "Gallery \u2192 Movies/NewsCast-Studio/" + safeName,
+                                  null
+                              );
+                          } catch (Exception e) {
+                              return jsonResult(false, null, null, e.getMessage());
+                          }
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public boolean shareVideo(
+                      final String uriString,
+                      final String mimeType,
+                      final String targetPackage,
+                      final String title
+                  ) {
+                      if (uriString == null || uriString.isEmpty()) return false;
+                      final String cleanMime = (mimeType != null && mimeType.contains("webm"))
+                          ? "video/webm"
+                          : "video/mp4";
+                      final String safeTitle = (title == null || title.isEmpty())
+                          ? "NewsCast Studio Video"
+                          : title;
+
+                      activity.runOnUiThread(new Runnable() {
+                          @Override
+                          public void run() {
+                              try {
+                                  Uri shareUri = Uri.parse(uriString);
+                                  if ("file".equals(shareUri.getScheme()) && shareUri.getPath() != null) {
+                                      shareUri = FileProvider.getUriForFile(
+                                          activity,
+                                          activity.getPackageName() + ".fileprovider",
+                                          new File(shareUri.getPath())
+                                      );
+                                  }
+
+                                  Intent baseIntent = new Intent(Intent.ACTION_SEND);
+                                  baseIntent.setType(cleanMime);
+                                  baseIntent.putExtra(Intent.EXTRA_STREAM, shareUri);
+                                  baseIntent.putExtra(Intent.EXTRA_TEXT, safeTitle);
+                                  baseIntent.setClipData(ClipData.newRawUri("video", shareUri));
+                                  baseIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+                                  if (targetPackage != null && !targetPackage.isEmpty()) {
+                                      Intent directIntent = new Intent(baseIntent);
+                                      directIntent.setPackage(targetPackage);
+                                      if (directIntent.resolveActivity(activity.getPackageManager()) != null) {
+                                          activity.startActivity(directIntent);
+                                          return;
+                                      }
+                                  }
+
+                                  Intent chooser = Intent.createChooser(baseIntent, "Share or Publish Video");
+                                  chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                  activity.startActivity(chooser);
+                              } catch (Exception ignored) {
+                              }
+                          }
+                      });
+                      return true;
+                  }
+              }
+          }
+          JAVA_EOF
+
+          python3 - << 'PY_EOF'
+          from pathlib import Path
+
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest_path.read_text(encoding="utf-8")
+
+          extras = """    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+              <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+              <queries>
+                  <package android:name="com.whatsapp" />
+                  <package android:name="com.google.android.youtube" />
+                  <package android:name="com.instagram.android" />
+                  <package android:name="com.facebook.katana" />
+              </queries>
+          """
+
+          if "com.whatsapp" not in text:
+              text = text.replace("</manifest>", extras + "</manifest>", 1)
+              manifest_path.write_text(text, encoding="utf-8")
+              print("Updated AndroidManifest.xml with MediaStore permissions and social app queries.")
+          PY_EOF
+
       - name: Build Debug APK
         working-directory: android
         run: |

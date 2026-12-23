@@ -1,5 +1,15 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Download, Loader2, Share2, X } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Loader2,
+  MessageCircle,
+  Share2,
+  Video,
+  X,
+} from 'lucide-react';
 import {
   ASPECT_RESOLUTIONS,
   BroadcastTheme,
@@ -9,8 +19,16 @@ import {
 } from '../types';
 import { AnalyzedAudioTrack } from '../engine/audioAnalyzer';
 import {
+  SOCIAL_SHARE_TARGETS,
+  SocialShareTarget,
+  canWebShareVideoFile,
+  hasNativeGallerySaver,
+  isEmbeddedIframe,
   isNativeAndroidApp,
+  normalizeVideoMime,
+  saveVideoToAndroidPhone,
   shareAndroidFileUri,
+  shareVideoBlobViaWeb,
 } from '../engine/androidSave';
 import {
   ExportProgress,
@@ -42,6 +60,32 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+const TARGET_STYLES: Record<
+  Exclude<SocialShareTarget, 'any'>,
+  { bg: string; border: string; text: string }
+> = {
+  whatsapp: {
+    bg: 'bg-emerald-500/15 hover:bg-emerald-500/25',
+    border: 'border-emerald-500/40',
+    text: 'text-emerald-200',
+  },
+  youtube: {
+    bg: 'bg-red-500/15 hover:bg-red-500/25',
+    border: 'border-red-500/40',
+    text: 'text-red-200',
+  },
+  instagram: {
+    bg: 'bg-pink-500/15 hover:bg-pink-500/25',
+    border: 'border-pink-500/40',
+    text: 'text-pink-200',
+  },
+  facebook: {
+    bg: 'bg-blue-500/15 hover:bg-blue-500/25',
+    border: 'border-blue-500/40',
+    text: 'text-blue-200',
+  },
+};
+
 export const ExportModal: React.FC<ExportModalProps> = ({
   open,
   project,
@@ -54,7 +98,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onClose,
 }) => {
   const [scope, setScope] = useState<ClipScope>('full');
-  const [customSeconds, setCustomSeconds] = useState<number>(() => Math.max(10, Math.round(totalDuration)));
+  const [customSeconds, setCustomSeconds] = useState<number>(() =>
+    Math.max(10, Math.round(totalDuration)),
+  );
   const [includeAudio, setIncludeAudio] = useState<boolean>(true);
   const [status, setStatus] = useState<'idle' | 'rendering' | 'done' | 'error'>('idle');
   const [progress, setProgress] = useState<ExportProgress>({
@@ -67,9 +113,22 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [result, setResult] = useState<ExportResult | null>(null);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<{
+    tone: 'ok' | 'warn';
+    text: string;
+    linkUrl?: string;
+    linkLabel?: string;
+  } | null>(null);
+  const [savingManual, setSavingManual] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   const supportedFormat = useMemo(() => getSupportedExportLabel(), []);
+  const inIframe = useMemo(() => isEmbeddedIframe(), []);
+  const canWebShareResult = useMemo(
+    () =>
+      result ? canWebShareVideoFile(result.mimeType, result.filename) : false,
+    [result],
+  );
 
   if (!open) return null;
 
@@ -80,6 +139,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const customSecs = Math.floor(clampedCustom % 60);
 
   const resSpec = ASPECT_RESOLUTIONS[project.aspectRatio][project.exportResolution];
+  const shareTitle =
+    project.branding.channelName?.trim() ||
+    slides[0]?.headline?.slice(0, 60)?.trim() ||
+    'NewsCast Studio Video';
 
   const handleStart = async () => {
     if (downloadUrl) {
@@ -88,6 +151,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     }
     setResult(null);
     setErrorMsg('');
+    setActionNotice(null);
     setStatus('rendering');
     setProgress({
       elapsed: 0,
@@ -113,14 +177,29 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         signal: controller.signal,
       });
 
-      const url = URL.createObjectURL(exported.blob);
-      setResult(exported);
+      const cleanMime = normalizeVideoMime(exported.mimeType, exported.filename);
+      const safeBlob =
+        exported.blob.type === cleanMime
+          ? exported.blob
+          : new Blob([exported.blob], { type: cleanMime });
+      const normalizedExport: ExportResult = {
+        ...exported,
+        blob: safeBlob,
+        mimeType: cleanMime,
+      };
+
+      const url = URL.createObjectURL(safeBlob);
+      setResult(normalizedExport);
       setDownloadUrl(url);
       setStatus('done');
 
-      // Automatically trigger browser download only on regular web (APK saves directly via Filesystem)
-      if (!exported.androidPath) {
-        triggerBlobDownload(url, exported.filename);
+      // On regular web (not APK), trigger best-effort auto-download AND keep explicit buttons ready
+      if (!normalizedExport.androidPath && !isNativeAndroidApp()) {
+        try {
+          triggerBlobDownload(url, normalizedExport.filename);
+        } catch {
+          // User can tap Save to Phone or Share buttons right below
+        }
       }
     } catch (err) {
       if ((err as DOMException)?.name === 'AbortError') {
@@ -141,40 +220,132 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     }
   };
 
-  const handleShare = async () => {
-    if (!result) return;
-    if (result.androidUri) {
-      const ok = await shareAndroidFileUri(result.androidUri, result.filename);
-      if (ok) return;
-    }
-    try {
-      const file = new File([result.blob], result.filename, {
-        type: result.mimeType || 'video/mp4',
-      });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          files: [file],
-          title: result.filename,
+  const handleSaveToPhone = async () => {
+    if (!result || !downloadUrl) return;
+    setActionNotice(null);
+
+    // 1) Inside Android APK: save directly via MediaStore Gallery bridge
+    if (isNativeAndroidApp()) {
+      setSavingManual(true);
+      const outcome = await saveVideoToAndroidPhone(
+        result.blob,
+        result.filename,
+        result.mimeType,
+      );
+      setSavingManual(false);
+      if (outcome.saved) {
+        setResult({
+          ...result,
+          androidPath: outcome.saved.displayPath,
+          androidUri: outcome.saved.uri,
+          savedToGallery: outcome.saved.savedToGallery,
+          androidSaveError: undefined,
         });
+        setActionNotice({
+          tone: 'ok',
+          text: outcome.saved.savedToGallery
+            ? `Saved in ${outcome.saved.displayPath}`
+            : `Saved in ${outcome.saved.displayPath} — use Share below to send to Gallery.`,
+        });
+        return;
       }
+      setActionNotice({
+        tone: 'warn',
+        text: outcome.error
+          ? `Could not auto-save (${outcome.error}). Tap Share / More Apps below to save.`
+          : 'Could not save directly. Tap Share / More Apps below.',
+      });
+      return;
+    }
+
+    // 2) Web browser: fresh user-gesture download (with clean MP4/WebM MIME)
+    try {
+      triggerBlobDownload(downloadUrl, result.filename);
+      setActionNotice({
+        tone: 'ok',
+        text: inIframe
+          ? 'Download sent. If your preview window blocked it, tap Share / More Apps below or open the app in Chrome.'
+          : 'Download started — check your phone’s Downloads folder (or tap Share below to save to Gallery).',
+      });
     } catch {
-      // User cancelled share sheet or unsupported
+      setActionNotice({
+        tone: 'warn',
+        text: 'Browser blocked download — tap Share / More Apps below to save the video.',
+      });
     }
   };
 
-  const canShareFile = (() => {
-    if (!result) return false;
-    if (result.androidUri) return true;
-    if (typeof navigator === 'undefined' || !navigator.canShare) return false;
-    try {
-      const testFile = new File([result.blob], result.filename, {
-        type: result.mimeType || 'video/mp4',
-      });
-      return navigator.canShare({ files: [testFile] });
-    } catch {
-      return false;
+  const handleShareTarget = async (target: SocialShareTarget) => {
+    if (!result || !downloadUrl) return;
+    setActionNotice(null);
+    const info = SOCIAL_SHARE_TARGETS.find((t) => t.id === target);
+
+    // 1) Inside Android APK: open exact app (WhatsApp / YouTube / Instagram / Facebook) or chooser
+    if (result.androidUri) {
+      const ok = await shareAndroidFileUri(
+        result.androidUri,
+        result.filename,
+        result.mimeType,
+        target,
+        shareTitle,
+      );
+      if (ok) {
+        setActionNotice({
+          tone: 'ok',
+          text:
+            target === 'any'
+              ? 'Opened Android share menu — choose Gallery, Files, or any app.'
+              : `Opened ${info?.label || 'Share'} with your video ready.`,
+        });
+        return;
+      }
     }
-  })();
+
+    // 2) Mobile browser Web Share API Level 2 (native Android share sheet with actual video attached!)
+    if (canWebShareResult) {
+      const outcome = await shareVideoBlobViaWeb(
+        result.blob,
+        result.filename,
+        result.mimeType,
+        shareTitle,
+      );
+      if (outcome === 'shared') {
+        setActionNotice({
+          tone: 'ok',
+          text:
+            target === 'any'
+              ? 'Video shared successfully.'
+              : `Pick ${info?.label || 'your app'} from the share sheet to upload.`,
+        });
+        return;
+      }
+      if (outcome === 'cancelled') {
+        return;
+      }
+    }
+
+    // 3) Fallback when direct file sharing is unsupported (desktop / embedded WebView):
+    // Download the video first and show an official upload link (no window.open!)
+    try {
+      triggerBlobDownload(downloadUrl, result.filename);
+    } catch {
+      // ignore
+    }
+
+    if (info?.webUploadUrl) {
+      setActionNotice({
+        tone: 'warn',
+        text: `Video saved first (direct ${info.label} share needs Android Chrome or the APK). Open ${info.label} to upload it:`,
+        linkUrl: info.webUploadUrl,
+        linkLabel: `Open ${info.label} Upload`,
+      });
+    } else {
+      setActionNotice({
+        tone: 'warn',
+        text: 'Direct app sharing is supported on Android Chrome and the Android APK. Video download was started instead.',
+      });
+    }
+  };
 
   const handleClose = () => {
     if (status === 'rendering') {
@@ -190,6 +361,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     includeAudio,
   );
   const isApk = isNativeAndroidApp();
+  const hasGallery = hasNativeGallerySaver();
+  const canAnyShare = Boolean(result?.androidUri) || canWebShareResult;
 
   return (
     <div
@@ -198,7 +371,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       aria-modal="true"
       aria-labelledby="export-modal-title"
     >
-      <div className="flex max-h-[90dvh] w-full max-w-lg flex-col rounded-xl border border-slate-700/80 bg-[#121722] shadow-2xl overflow-hidden">
+      <div className="flex max-h-[92dvh] w-full max-w-lg flex-col rounded-xl border border-slate-700/80 bg-[#121722] shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-4 sm:px-5 py-3.5 sm:py-4">
           <div>
@@ -220,7 +393,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="studio-scroll flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
+        <div className="studio-scroll flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
           {status === 'rendering' ? (
             <div className="space-y-4 py-2">
               <div className="flex items-center gap-3">
@@ -232,7 +405,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <div className="text-xs text-slate-400">
                     {progress.speedRatio && progress.speedRatio > 1.05
                       ? `Rendering ${progress.speedRatio.toFixed(1)}× faster than real time`
-                      : 'Keep this tab open until export completes.'}
+                      : 'Keep this screen open until saving finishes.'}
                   </div>
                 </div>
                 <span className="font-mono text-sm font-semibold tabular-nums text-[#F59E0B]">
@@ -258,48 +431,155 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
             </div>
           ) : status === 'done' && result && downloadUrl ? (
-            <div className="space-y-4 py-1">
-              <div className="flex items-start gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3.5">
-                <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="space-y-3.5 py-0.5">
+              {/* Save status banner */}
+              <div
+                className={`flex items-start gap-2.5 rounded-lg border p-3 ${
+                  result.androidSaveError
+                    ? 'border-amber-500/40 bg-amber-500/10'
+                    : 'border-emerald-500/35 bg-emerald-500/10'
+                }`}
+              >
+                {result.androidSaveError ? (
+                  <AlertCircle className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
+                ) : (
+                  <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />
+                )}
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-emerald-200">
-                    {result.androidPath ? 'Saved Directly on Phone!' : 'Video Ready!'}
+                  <div
+                    className={`text-sm font-semibold ${
+                      result.androidSaveError ? 'text-amber-200' : 'text-emerald-200'
+                    }`}
+                  >
+                    {result.savedToGallery
+                      ? 'Saved to Phone Gallery!'
+                      : result.androidPath
+                        ? 'Saved on Android Phone!'
+                        : result.androidSaveError
+                          ? 'Video Ready — Tap Save or Share'
+                          : 'Video Ready to Save & Share!'}
                   </div>
-                  <div className="text-xs text-emerald-100/75 mt-0.5 font-mono break-all">
+                  <div
+                    className={`text-[11px] mt-0.5 font-mono break-all ${
+                      result.androidSaveError ? 'text-amber-100/80' : 'text-emerald-100/75'
+                    }`}
+                  >
                     {result.androidPath ?? result.filename} · {formatBytes(result.blob.size)}
                   </div>
+                  {result.androidSaveError && (
+                    <div className="text-[11px] text-amber-200/90 mt-1">
+                      Auto-save note: {result.androidSaveError}
+                    </div>
+                  )}
                 </div>
               </div>
 
+              {/* In-iframe warning if running inside preview pane */}
+              {!isApk && inIframe && (
+                <div className="rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100 leading-snug">
+                  Preview pane blocks automatic file downloads. Tap{' '}
+                  <span className="font-semibold">WhatsApp / YouTube / Share</span> below, or open the app link directly in Chrome to save.
+                </div>
+              )}
+
+              {/* Playable video preview */}
               <div className="overflow-hidden rounded-lg border border-slate-700 bg-black">
                 <video
                   src={downloadUrl}
                   controls
                   playsInline
-                  className="max-h-52 w-full object-contain bg-black"
+                  className="max-h-44 w-full object-contain bg-black"
                 />
               </div>
 
-              <div className={`grid gap-2 ${canShareFile ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                <a
-                  href={downloadUrl}
-                  download={result.filename}
-                  className="flex w-full items-center justify-center gap-2 rounded-md bg-[#E11D48] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-[#BE123C] transition-colors"
+              {/* Primary Save + All Apps Share */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={savingManual}
+                  onClick={handleSaveToPhone}
+                  className="flex w-full items-center justify-center gap-2 rounded-md bg-[#E11D48] px-3 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-[#BE123C] disabled:opacity-60 transition-colors"
                 >
-                  <Download className="h-4 w-4" />
-                  Save Video
-                </a>
-                {canShareFile && (
-                  <button
-                    type="button"
-                    onClick={handleShare}
-                    className="flex w-full items-center justify-center gap-2 rounded-md border border-slate-700 bg-[#171E2E] px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-100 hover:bg-slate-800 transition-colors"
-                  >
-                    <Share2 className="h-4 w-4" />
-                    Share / Gallery
-                  </button>
-                )}
+                  {savingManual ? (
+                    <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                  ) : (
+                    <Download className="h-4 w-4 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {isApk ? 'Save to Gallery' : 'Save to Phone'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleShareTarget('any')}
+                  className="flex w-full items-center justify-center gap-2 rounded-md border border-slate-600 bg-[#1A2233] px-3 py-2.5 text-xs sm:text-sm font-semibold text-slate-100 hover:bg-slate-700/80 transition-colors"
+                >
+                  <Share2 className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    {canAnyShare ? 'Share / More' : 'Download'}
+                  </span>
+                </button>
               </div>
+
+              {/* Direct Publish / Share buttons: WhatsApp, YouTube, Instagram, Facebook */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
+                  <span>Direct Share &amp; Publish</span>
+                  <span className="font-normal text-slate-400">
+                    {result.androidUri
+                      ? 'Opens app with video'
+                      : canWebShareResult
+                        ? 'Uses phone share sheet'
+                        : 'Downloads & opens upload'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {SOCIAL_SHARE_TARGETS.map((target) => {
+                    const style = TARGET_STYLES[target.id as Exclude<SocialShareTarget, 'any'>];
+                    return (
+                      <button
+                        key={target.id}
+                        type="button"
+                        onClick={() => handleShareTarget(target.id)}
+                        className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-2 text-xs font-semibold transition-colors ${style.bg} ${style.border} ${style.text}`}
+                      >
+                        {target.id === 'whatsapp' ? (
+                          <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                        ) : target.id === 'youtube' ? (
+                          <Video className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <Share2 className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span className="truncate">{target.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Inline feedback notice for save/share action */}
+              {actionNotice && (
+                <div
+                  className={`rounded-md border px-3 py-2 text-[11px] leading-snug ${
+                    actionNotice.tone === 'ok'
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-100'
+                      : 'border-amber-500/35 bg-amber-500/10 text-amber-100'
+                  }`}
+                >
+                  <div>{actionNotice.text}</div>
+                  {actionNotice.linkUrl && actionNotice.linkLabel && (
+                    <a
+                      href={actionNotice.linkUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-1.5 inline-flex items-center gap-1 font-semibold underline text-white"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      {actionNotice.linkLabel}
+                    </a>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <>
@@ -396,9 +676,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
                 <p className="text-[11px] text-slate-400 leading-snug">
                   Est. size: <span className="font-mono text-slate-200">~{formatBytes(estBytes)}</span> ·{' '}
-                  {isApk
-                    ? 'Saves directly to Documents/NewsCast-Studio/ on your Android phone.'
-                    : 'Any length supported (matches your full video or custom time).'}
+                  {hasGallery
+                    ? 'Saves directly to Phone Gallery (Movies/NewsCast-Studio/) with direct WhatsApp, YouTube, Instagram & Facebook share.'
+                    : 'Any length supported. After export, save to phone or share directly to WhatsApp, YouTube, Instagram & Facebook.'}
                 </p>
               </div>
 

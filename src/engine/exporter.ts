@@ -10,7 +10,8 @@ import {
 import { resolveSlideTheme } from '../data/presets';
 import {
   isNativeAndroidApp,
-  saveBlobToAndroidDocuments,
+  normalizeVideoMime,
+  saveVideoToAndroidPhone,
 } from './androidSave';
 import { BroadcastAudioEngine } from './audio';
 import { AnalyzedAudioTrack, getAudioEnergyAtTime } from './audioAnalyzer';
@@ -47,6 +48,8 @@ export interface ExportResult {
   mimeType: string;
   androidPath?: string;
   androidUri?: string;
+  savedToGallery?: boolean;
+  androidSaveError?: string;
 }
 
 export function estimateVideoBitrate(
@@ -878,10 +881,11 @@ async function exportWithMediaRecorder(options: ExportOptions): Promise<ExportRe
         reject(new Error('No video data was recorded. Please keep the tab visible or try Chrome / Edge.'));
         return;
       }
-      const mimeType = recorder.mimeType || format.mimeType || 'video/webm';
-      const blob = new Blob(chunks, { type: mimeType });
-      const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+      const rawMime = recorder.mimeType || format.mimeType || 'video/webm';
+      const ext = rawMime.toLowerCase().includes('mp4') ? 'mp4' : 'webm';
       const filename = buildOutputFilename(project, clampedExportDur, ext);
+      const mimeType = normalizeVideoMime(rawMime, filename);
+      const blob = new Blob(chunks, { type: mimeType });
       resolve({ blob, filename, mimeType });
     };
 
@@ -1028,7 +1032,7 @@ export async function exportBroadcastVideo(options: ExportOptions): Promise<Expo
       result = await exportWithMediaRecorder(options);
     }
 
-    // 4) Inside Android APK, write directly into Documents/NewsCast-Studio/ in safe 768KB chunks!
+    // 4) Inside Android APK, save directly into Gallery (Movies/NewsCast-Studio/) in safe 768KB chunks!
     if (isNativeAndroidApp()) {
       options.onProgress({
         elapsed: options.durationToExport,
@@ -1036,34 +1040,37 @@ export async function exportBroadcastVideo(options: ExportOptions): Promise<Expo
         percent: 99,
         sizeBytes: result.blob.size,
         formatLabel: result.mimeType.includes('mp4') ? 'MP4' : 'WebM',
-        engineLabel: 'Saving to Android Phone',
+        engineLabel: 'Saving to Phone Gallery',
         phase: 'saving',
       });
-      try {
-        const saved = await saveBlobToAndroidDocuments(
-          result.blob,
-          result.filename,
-          (pct) => {
-            options.onProgress({
-              elapsed: options.durationToExport,
-              total: options.durationToExport,
-              percent: Math.round(99 + pct * 0.01),
-              sizeBytes: result!.blob.size,
-              formatLabel: result!.mimeType.includes('mp4') ? 'MP4' : 'WebM',
-              engineLabel: `Saving to phone (${Math.round(pct)}%)`,
-              phase: 'saving',
-            });
-          },
-        );
-        if (saved) {
-          result = {
-            ...result,
-            androidPath: saved.displayPath,
-            androidUri: saved.uri,
-          };
-        }
-      } catch {
-        // Leave result usable via share/download fallback
+      const outcome = await saveVideoToAndroidPhone(
+        result.blob,
+        result.filename,
+        result.mimeType,
+        (pct) => {
+          options.onProgress({
+            elapsed: options.durationToExport,
+            total: options.durationToExport,
+            percent: Math.round(99 + pct * 0.01),
+            sizeBytes: result!.blob.size,
+            formatLabel: result!.mimeType.includes('mp4') ? 'MP4' : 'WebM',
+            engineLabel: `Saving to Gallery (${Math.round(pct)}%)`,
+            phase: 'saving',
+          });
+        },
+      );
+      if (outcome.saved) {
+        result = {
+          ...result,
+          androidPath: outcome.saved.displayPath,
+          androidUri: outcome.saved.uri,
+          savedToGallery: outcome.saved.savedToGallery,
+        };
+      } else if (outcome.error) {
+        result = {
+          ...result,
+          androidSaveError: outcome.error,
+        };
       }
     }
 
