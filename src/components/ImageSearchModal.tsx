@@ -13,6 +13,8 @@ import {
   ImageSearchItem,
   fetchProxiedImageFile,
   getProxiedImageUrl,
+  hasNativeImageSearch,
+  saveImageFileToAndroidGallery,
   searchOnlineImages,
 } from '../engine/imageSearch';
 import { triggerBlobDownload } from '../engine/exporter';
@@ -38,10 +40,15 @@ const ThumbCard: React.FC<{
   const handleError = () => {
     if (!triedProxy) {
       setTriedProxy(true);
-      setSrc(getProxiedImageUrl(item.imageUrl));
-    } else {
-      setFailed(true);
+      const fallback = hasNativeImageSearch()
+        ? item.imageUrl
+        : getProxiedImageUrl(item.imageUrl);
+      if (fallback && fallback !== src) {
+        setSrc(fallback);
+        return;
+      }
     }
+    setFailed(true);
   };
 
   if (failed) return null;
@@ -182,10 +189,15 @@ export const ImageSearchModal: React.FC<ImageSearchModalProps> = ({
     try {
       const file = await fetchProxiedImageFile(selected);
       if (kind === 'download') {
-        const url = URL.createObjectURL(file);
-        triggerBlobDownload(url, file.name);
-        window.setTimeout(() => URL.revokeObjectURL(url), 10000);
-        setNotice(`Photo downloaded: ${file.name}`);
+        const galleryPath = await saveImageFileToAndroidGallery(file);
+        if (galleryPath) {
+          setNotice(`Saved: ${galleryPath}`);
+        } else {
+          const url = URL.createObjectURL(file);
+          triggerBlobDownload(url, file.name);
+          window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+          setNotice(`Photo downloaded: ${file.name}`);
+        }
       } else if (kind === 'attach' && targetSlideIndex !== null) {
         await onAttachImageFileToSlide(targetSlideIndex, file);
         setNotice(`Slide #${targetSlideIndex + 1} par photo lag gayi!`);

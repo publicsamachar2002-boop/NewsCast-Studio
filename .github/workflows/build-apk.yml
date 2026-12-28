@@ -99,11 +99,23 @@ jobs:
           import android.webkit.WebView;
           import androidx.core.content.FileProvider;
           import com.getcapacitor.BridgeActivity;
+          import java.io.BufferedReader;
+          import java.io.ByteArrayOutputStream;
           import java.io.File;
           import java.io.FileInputStream;
           import java.io.FileOutputStream;
           import java.io.InputStream;
+          import java.io.InputStreamReader;
           import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URI;
+          import java.net.URL;
+          import java.net.URLEncoder;
+          import java.util.HashSet;
+          import java.util.Set;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+          import org.json.JSONArray;
           import org.json.JSONObject;
 
           public class MainActivity extends BridgeActivity {
@@ -370,6 +382,378 @@ jobs:
                           }
                       });
                       return true;
+                  }
+
+                  private static final String DESKTOP_UA =
+                      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+                  private String getDomainSafe(String rawUrl) {
+                      try {
+                          URI uri = new URI(rawUrl);
+                          String host = uri.getHost();
+                          if (host == null || host.isEmpty()) return "web";
+                          return host.toLowerCase().startsWith("www.") ? host.substring(4) : host;
+                      } catch (Exception e) {
+                          return "web";
+                      }
+                  }
+
+                  private boolean isHttpUrl(String rawUrl) {
+                      if (rawUrl == null) return false;
+                      String lower = rawUrl.trim().toLowerCase();
+                      return lower.startsWith("http://") || lower.startsWith("https://");
+                  }
+
+                  private String httpGetText(String startUrl, String referer, String accept, int timeoutMs) throws Exception {
+                      String current = startUrl;
+                      for (int hop = 0; hop < 4; hop++) {
+                          if (!isHttpUrl(current)) throw new Exception("Invalid URL protocol.");
+                          HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+                          try {
+                              conn.setInstanceFollowRedirects(false);
+                              conn.setRequestMethod("GET");
+                              conn.setConnectTimeout(8000);
+                              conn.setReadTimeout(timeoutMs);
+                              conn.setRequestProperty("User-Agent", DESKTOP_UA);
+                              if (accept != null && !accept.isEmpty()) {
+                                  conn.setRequestProperty("Accept", accept);
+                              }
+                              if (referer != null && !referer.isEmpty()) {
+                                  conn.setRequestProperty("Referer", referer);
+                              }
+                              int code = conn.getResponseCode();
+                              if (code >= 300 && code < 400) {
+                                  String loc = conn.getHeaderField("Location");
+                                  if (loc == null || loc.isEmpty()) break;
+                                  current = new URL(new URL(current), loc).toString();
+                                  continue;
+                              }
+                              if (code < 200 || code >= 300) {
+                                  throw new Exception("HTTP " + code);
+                              }
+                              BufferedReader reader = new BufferedReader(
+                                  new InputStreamReader(conn.getInputStream(), "UTF-8")
+                              );
+                              StringBuilder sb = new StringBuilder();
+                              char[] buf = new char[8192];
+                              int n;
+                              try {
+                                  while ((n = reader.read(buf)) != -1) {
+                                      sb.append(buf, 0, n);
+                                  }
+                              } finally {
+                                  reader.close();
+                              }
+                              return sb.toString();
+                          } finally {
+                              conn.disconnect();
+                          }
+                      }
+                      throw new Exception("Too many redirects.");
+                  }
+
+                  private JSONObject searchDuckDuckGoNative(String query, int page) throws Exception {
+                      String encodedQ = URLEncoder.encode(query, "UTF-8");
+                      String html = httpGetText(
+                          "https://duckduckgo.com/?q=" + encodedQ,
+                          null,
+                          "text/html,application/xhtml+xml,*/*",
+                          8000
+                      );
+                      String vqd = "";
+                      Matcher m1 = Pattern.compile("vqd=([\\\"']?)([^\\\"'&]+)\\1").matcher(html);
+                      if (m1.find()) {
+                          vqd = m1.group(2);
+                      } else {
+                          Matcher m2 = Pattern.compile("vqd=\\\"([^\\\"]+)\\\"").matcher(html);
+                          if (m2.find()) vqd = m2.group(1);
+                      }
+                      if (vqd == null || vqd.trim().isEmpty()) {
+                          throw new Exception("Could not start image search session.");
+                      }
+                      int offset = Math.max(0, (page - 1) * 30);
+                      String apiUrl =
+                          "https://duckduckgo.com/i.js?l=in-en&o=json&q=" + encodedQ
+                          + "&vqd=" + URLEncoder.encode(vqd.trim(), "UTF-8")
+                          + "&f=,,,,,&p=1&s=" + offset;
+                      String rawJson = httpGetText(
+                          apiUrl,
+                          "https://duckduckgo.com/",
+                          "application/json",
+                          10000
+                      );
+                      JSONObject data = new JSONObject(rawJson);
+                      JSONArray list = data.optJSONArray("results");
+                      JSONArray results = new JSONArray();
+                      Set<String> seen = new HashSet<String>();
+                      if (list != null) {
+                          for (int i = 0; i < list.length() && results.length() < 30; i++) {
+                              JSONObject r = list.optJSONObject(i);
+                              if (r == null) continue;
+                              String imageUrl = r.optString("image", "").trim();
+                              if (!isHttpUrl(imageUrl) || seen.contains(imageUrl)) continue;
+                              seen.add(imageUrl);
+                              String thumbUrl = r.optString("thumbnail", imageUrl).trim();
+                              if (!isHttpUrl(thumbUrl)) thumbUrl = imageUrl;
+                              String sourceUrl = r.optString("url", imageUrl).trim();
+                              if (!isHttpUrl(sourceUrl)) sourceUrl = imageUrl;
+
+                              JSONObject item = new JSONObject();
+                              item.put("id", "ddg-" + page + "-" + i + "-" + imageUrl.length());
+                              item.put("title", r.optString("title", query).trim());
+                              item.put("imageUrl", imageUrl);
+                              item.put("thumbnailUrl", thumbUrl);
+                              item.put("sourceUrl", sourceUrl);
+                              item.put("domain", getDomainSafe(sourceUrl));
+                              item.put("width", r.optInt("width", 0));
+                              item.put("height", r.optInt("height", 0));
+                              results.put(item);
+                          }
+                      }
+                      boolean hasMore = data.optString("next", "").length() > 0
+                          || (list != null && list.length() >= 30);
+                      JSONObject out = new JSONObject();
+                      out.put("ok", true);
+                      out.put("results", results);
+                      out.put("hasMore", hasMore);
+                      out.put("source", "web");
+                      return out;
+                  }
+
+                  private JSONObject searchOpenverseNative(String query, int page) throws Exception {
+                      String encodedQ = URLEncoder.encode(query, "UTF-8");
+                      String apiUrl =
+                          "https://api.openverse.org/v1/images/?q=" + encodedQ
+                          + "&page_size=24&page=" + Math.max(1, page);
+                      String rawJson = httpGetText(apiUrl, null, "application/json", 10000);
+                      JSONObject data = new JSONObject(rawJson);
+                      JSONArray list = data.optJSONArray("results");
+                      JSONArray results = new JSONArray();
+                      if (list != null) {
+                          for (int i = 0; i < list.length(); i++) {
+                              JSONObject r = list.optJSONObject(i);
+                              if (r == null) continue;
+                              String imageUrl = r.optString("url", "").trim();
+                              if (!isHttpUrl(imageUrl)) continue;
+                              String thumbUrl = r.optString("thumbnail", imageUrl).trim();
+                              if (!isHttpUrl(thumbUrl)) thumbUrl = imageUrl;
+                              String sourceUrl = r.optString("foreign_landing_url", imageUrl).trim();
+                              if (!isHttpUrl(sourceUrl)) sourceUrl = imageUrl;
+                              String domain = r.optString("source", "");
+                              if (domain.isEmpty()) domain = getDomainSafe(sourceUrl);
+
+                              JSONObject item = new JSONObject();
+                              item.put("id", "ov-" + r.optString("id", page + "-" + i));
+                              item.put("title", r.optString("title", query).trim());
+                              item.put("imageUrl", imageUrl);
+                              item.put("thumbnailUrl", thumbUrl);
+                              item.put("sourceUrl", sourceUrl);
+                              item.put("domain", domain);
+                              item.put("width", r.optInt("width", 0));
+                              item.put("height", r.optInt("height", 0));
+                              results.put(item);
+                          }
+                      }
+                      int pageCount = data.optInt("page_count", 1);
+                      JSONObject out = new JSONObject();
+                      out.put("ok", true);
+                      out.put("results", results);
+                      out.put("hasMore", page < pageCount);
+                      out.put("source", "openverse");
+                      return out;
+                  }
+
+                  @JavascriptInterface
+                  public String searchImages(String query, int page) {
+                      String cleaned = query == null ? "" : query.trim();
+                      if (cleaned.length() < 2) {
+                          return jsonResult(false, null, null, "Please enter a search term (e.g. Virat Kohli, IPL, Cricket).");
+                      }
+                      int safePage = Math.max(1, Math.min(10, page));
+                      try {
+                          JSONObject ddg = searchDuckDuckGoNative(cleaned, safePage);
+                          JSONArray arr = ddg.optJSONArray("results");
+                          if (arr != null && arr.length() > 0) {
+                              return ddg.toString();
+                          }
+                      } catch (Exception ignored) {
+                      }
+                      try {
+                          return searchOpenverseNative(cleaned, safePage).toString();
+                      } catch (Exception e) {
+                          String msg = e.getMessage() != null ? e.getMessage() : "Image search failed.";
+                          return jsonResult(false, null, null, "Image search unavailable: " + msg);
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public String fetchImageDataUrl(String rawUrl) {
+                      if (!isHttpUrl(rawUrl)) {
+                          return jsonResult(false, null, null, "Invalid image URL.");
+                      }
+                      String current = rawUrl.trim();
+                      final int MAX_BYTES = 10 * 1024 * 1024;
+                      try {
+                          for (int hop = 0; hop < 4; hop++) {
+                              if (!isHttpUrl(current)) {
+                                  return jsonResult(false, null, null, "Invalid redirect URL.");
+                              }
+                              HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+                              try {
+                                  conn.setInstanceFollowRedirects(false);
+                                  conn.setRequestMethod("GET");
+                                  conn.setConnectTimeout(8000);
+                                  conn.setReadTimeout(12000);
+                                  conn.setRequestProperty("User-Agent", DESKTOP_UA);
+                                  conn.setRequestProperty(
+                                      "Accept",
+                                      "image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8"
+                                  );
+                                  try {
+                                      URL parsed = new URL(current);
+                                      conn.setRequestProperty(
+                                          "Referer",
+                                          parsed.getProtocol() + "://" + parsed.getHost() + "/"
+                                      );
+                                  } catch (Exception ignored) {
+                                  }
+
+                                  int code = conn.getResponseCode();
+                                  if (code >= 300 && code < 400) {
+                                      String loc = conn.getHeaderField("Location");
+                                      if (loc == null || loc.isEmpty()) break;
+                                      current = new URL(new URL(current), loc).toString();
+                                      continue;
+                                  }
+                                  if (code < 200 || code >= 300) {
+                                      return jsonResult(false, null, null, "Source website blocked this image (HTTP " + code + "). Try another photo.");
+                                  }
+                                  String rawType = conn.getContentType();
+                                  String cleanMime = rawType == null ? "image/jpeg" : rawType.split(";")[0].trim().toLowerCase();
+                                  if (!cleanMime.startsWith("image/")) {
+                                      return jsonResult(false, null, null, "Source URL did not return a valid photo.");
+                                  }
+                                  int declaredLen = conn.getContentLength();
+                                  if (declaredLen > MAX_BYTES) {
+                                      return jsonResult(false, null, null, "Image is larger than 10 MB.");
+                                  }
+                                  InputStream in = conn.getInputStream();
+                                  ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                  byte[] buf = new byte[16384];
+                                  int read;
+                                  int total = 0;
+                                  try {
+                                      while ((read = in.read(buf)) != -1) {
+                                          total += read;
+                                          if (total > MAX_BYTES) {
+                                              return jsonResult(false, null, null, "Image is larger than 10 MB.");
+                                          }
+                                          baos.write(buf, 0, read);
+                                      }
+                                  } finally {
+                                      in.close();
+                                  }
+                                  byte[] bytes = baos.toByteArray();
+                                  if (bytes.length < 100) {
+                                      return jsonResult(false, null, null, "Downloaded image was empty.");
+                                  }
+                                  String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+                                  JSONObject out = new JSONObject();
+                                  out.put("ok", true);
+                                  out.put("mimeType", cleanMime);
+                                  out.put("dataUrl", "data:" + cleanMime + ";base64," + b64);
+                                  return out.toString();
+                              } finally {
+                                  conn.disconnect();
+                              }
+                          }
+                          return jsonResult(false, null, null, "Too many image redirects.");
+                      } catch (Exception e) {
+                          String msg = e.getMessage() != null ? e.getMessage() : "Could not load photo.";
+                          return jsonResult(false, null, null, msg);
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public String saveImageToGallery(String filename, String base64Data, String mimeType) {
+                      String safeName = safeFilename(filename == null ? "newscast-photo.jpg" : filename);
+                      String cleanMime = (mimeType != null && mimeType.toLowerCase().startsWith("image/"))
+                          ? mimeType.split(";")[0].trim().toLowerCase()
+                          : "image/jpeg";
+                      try {
+                          byte[] data = Base64.decode(base64Data, Base64.DEFAULT);
+                          if (data == null || data.length == 0) {
+                              return jsonResult(false, null, null, "Image data is empty.");
+                          }
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                              ContentResolver resolver = activity.getContentResolver();
+                              ContentValues values = new ContentValues();
+                              values.put(MediaStore.Images.Media.DISPLAY_NAME, safeName);
+                              values.put(MediaStore.Images.Media.MIME_TYPE, cleanMime);
+                              values.put(
+                                  MediaStore.Images.Media.RELATIVE_PATH,
+                                  Environment.DIRECTORY_PICTURES + "/NewsCast-Studio"
+                              );
+                              values.put(MediaStore.Images.Media.IS_PENDING, 1);
+                              Uri insertedUri = resolver.insert(
+                                  MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                  values
+                              );
+                              if (insertedUri == null) {
+                                  return jsonResult(false, null, null, "Could not create Gallery photo.");
+                              }
+                              try {
+                                  OutputStream out = resolver.openOutputStream(insertedUri);
+                                  if (out == null) throw new Exception("Could not open Gallery stream.");
+                                  try {
+                                      out.write(data);
+                                      out.flush();
+                                  } finally {
+                                      out.close();
+                                  }
+                                  ContentValues done = new ContentValues();
+                                  done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                                  resolver.update(insertedUri, done, null, null);
+                                  return jsonResult(
+                                      true,
+                                      insertedUri.toString(),
+                                      "Gallery \u2192 Pictures/NewsCast-Studio/" + safeName,
+                                      null
+                                  );
+                              } catch (Exception e) {
+                                  try { resolver.delete(insertedUri, null, null); } catch (Exception ignored) {}
+                                  throw e;
+                              }
+                          } else {
+                              File picDir = new File(
+                                  Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                                  "NewsCast-Studio"
+                              );
+                              if (!picDir.exists()) picDir.mkdirs();
+                              File dest = new File(picDir, safeName);
+                              FileOutputStream fos = new FileOutputStream(dest);
+                              try {
+                                  fos.write(data);
+                                  fos.flush();
+                              } finally {
+                                  fos.close();
+                              }
+                              MediaScannerConnection.scanFile(
+                                  activity,
+                                  new String[] { dest.getAbsolutePath() },
+                                  new String[] { cleanMime },
+                                  null
+                              );
+                              return jsonResult(
+                                  true,
+                                  Uri.fromFile(dest).toString(),
+                                  "Gallery \u2192 Pictures/NewsCast-Studio/" + safeName,
+                                  null
+                              );
+                          }
+                      } catch (Exception e) {
+                          return jsonResult(false, null, null, e.getMessage());
+                      }
                   }
               }
           }
