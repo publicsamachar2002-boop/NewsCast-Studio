@@ -386,6 +386,10 @@ jobs:
 
                   private static final String DESKTOP_UA =
                       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+                  private static final String MOBILE_UA =
+                      "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+                  private static final String WIKI_UA =
+                      "NewsCastStudio/1.0 (https://github.com/publicsamachar2002-boop/NewsCast-Studio)";
 
                   private String getDomainSafe(String rawUrl) {
                       try {
@@ -404,7 +408,18 @@ jobs:
                       return lower.startsWith("http://") || lower.startsWith("https://");
                   }
 
-                  private String httpGetText(String startUrl, String referer, String accept, int timeoutMs) throws Exception {
+                  private String unescapeHtmlAttr(String raw) {
+                      if (raw == null) return "";
+                      return raw
+                          .replace("&quot;", "\"")
+                          .replace("&amp;", "&")
+                          .replace("&#39;", "'")
+                          .replace("&apos;", "'")
+                          .replace("&lt;", "<")
+                          .replace("&gt;", ">");
+                  }
+
+                  private String httpGetText(String startUrl, String userAgent, String referer, String accept, int timeoutMs) throws Exception {
                       String current = startUrl;
                       for (int hop = 0; hop < 4; hop++) {
                           if (!isHttpUrl(current)) throw new Exception("Invalid URL protocol.");
@@ -414,7 +429,8 @@ jobs:
                               conn.setRequestMethod("GET");
                               conn.setConnectTimeout(8000);
                               conn.setReadTimeout(timeoutMs);
-                              conn.setRequestProperty("User-Agent", DESKTOP_UA);
+                              conn.setRequestProperty("User-Agent", userAgent != null ? userAgent : DESKTOP_UA);
+                              conn.setRequestProperty("Accept-Language", "en-IN,en;q=0.9,hi;q=0.8");
                               if (accept != null && !accept.isEmpty()) {
                                   conn.setRequestProperty("Accept", accept);
                               }
@@ -452,10 +468,83 @@ jobs:
                       throw new Exception("Too many redirects.");
                   }
 
+                  private JSONObject searchBingNative(String query, int page) throws Exception {
+                      String encodedQ = URLEncoder.encode(query, "UTF-8");
+                      int first = Math.max(1, (page - 1) * 30 + 1);
+                      String url =
+                          "https://www.bing.com/images/search?q=" + encodedQ
+                          + "&first=" + first
+                          + "&setlang=en-IN&cc=IN";
+                      String html = httpGetText(
+                          url,
+                          MOBILE_UA,
+                          null,
+                          "text/html,application/xhtml+xml,*/*;q=0.8",
+                          9000
+                      );
+                      Matcher m = Pattern.compile("\\bm=\"([^\"]+)\"").matcher(html);
+                      JSONArray allResults = new JSONArray();
+                      JSONArray matchedResults = new JSONArray();
+                      Set<String> seen = new HashSet<String>();
+                      String[] qWords = query.toLowerCase().split("\\s+");
+
+                      while (m.find() && allResults.length() < 40) {
+                          String rawJson = unescapeHtmlAttr(m.group(1));
+                          if (!rawJson.startsWith("{")) continue;
+                          try {
+                              JSONObject obj = new JSONObject(rawJson);
+                              String imageUrl = obj.optString("murl", "").trim();
+                              if (!isHttpUrl(imageUrl) || seen.contains(imageUrl)) continue;
+                              seen.add(imageUrl);
+                              String thumbUrl = obj.optString("turl", imageUrl).trim();
+                              if (!isHttpUrl(thumbUrl)) thumbUrl = imageUrl;
+                              String sourceUrl = obj.optString("purl", imageUrl).trim();
+                              if (!isHttpUrl(sourceUrl)) sourceUrl = imageUrl;
+                              String title = obj.optString("t", query).trim();
+                              if (title.isEmpty()) title = query;
+
+                              JSONObject item = new JSONObject();
+                              item.put("id", "bing-" + page + "-" + allResults.length() + "-" + imageUrl.length());
+                              item.put("title", title);
+                              item.put("imageUrl", imageUrl);
+                              item.put("thumbnailUrl", thumbUrl);
+                              item.put("sourceUrl", sourceUrl);
+                              item.put("domain", getDomainSafe(sourceUrl));
+                              item.put("width", 0);
+                              item.put("height", 0);
+                              allResults.put(item);
+
+                              String hay = (title + " " + imageUrl + " " + sourceUrl).toLowerCase();
+                              boolean relevant = false;
+                              for (String w : qWords) {
+                                  if (w.length() >= 3 && hay.contains(w)) {
+                                      relevant = true;
+                                      break;
+                                  }
+                              }
+                              if (relevant) matchedResults.put(item);
+                          } catch (Exception ignored) {
+                          }
+                      }
+
+                      JSONArray chosen = matchedResults.length() >= 4 ? matchedResults : allResults;
+                      JSONArray trimmed = new JSONArray();
+                      for (int i = 0; i < chosen.length() && i < 30; i++) {
+                          trimmed.put(chosen.getJSONObject(i));
+                      }
+                      JSONObject out = new JSONObject();
+                      out.put("ok", true);
+                      out.put("results", trimmed);
+                      out.put("hasMore", trimmed.length() >= 18);
+                      out.put("source", "web");
+                      return out;
+                  }
+
                   private JSONObject searchDuckDuckGoNative(String query, int page) throws Exception {
                       String encodedQ = URLEncoder.encode(query, "UTF-8");
                       String html = httpGetText(
                           "https://duckduckgo.com/?q=" + encodedQ,
+                          DESKTOP_UA,
                           null,
                           "text/html,application/xhtml+xml,*/*",
                           8000
@@ -478,6 +567,7 @@ jobs:
                           + "&f=,,,,,&p=1&s=" + offset;
                       String rawJson = httpGetText(
                           apiUrl,
+                          DESKTOP_UA,
                           "https://duckduckgo.com/",
                           "application/json",
                           10000
@@ -520,12 +610,120 @@ jobs:
                       return out;
                   }
 
+                  private JSONObject searchWikimediaNative(String query, int page) throws Exception {
+                      int offset = Math.max(0, (page - 1) * 25);
+                      String encodedQ = URLEncoder.encode(query, "UTF-8");
+                      String apiUrl =
+                          "https://commons.wikimedia.org/w/api.php?action=query&format=json"
+                          + "&generator=search&gsrnamespace=6&gsrsearch=" + encodedQ
+                          + "&gsrlimit=25&gsroffset=" + offset
+                          + "&prop=imageinfo&iiprop=url|size|mime&iiurlwidth=800";
+                      String rawJson = httpGetText(apiUrl, WIKI_UA, null, "application/json", 10000);
+                      JSONObject data = new JSONObject(rawJson);
+                      if (data.has("error")) {
+                          throw new Exception("Wikimedia busy");
+                      }
+                      JSONObject queryObj = data.optJSONObject("query");
+                      JSONObject pages = queryObj != null ? queryObj.optJSONObject("pages") : null;
+                      JSONArray results = new JSONArray();
+                      if (pages != null) {
+                          JSONArray names = pages.names();
+                          if (names != null) {
+                              for (int i = 0; i < names.length(); i++) {
+                                  JSONObject p = pages.optJSONObject(names.optString(i));
+                                  if (p == null) continue;
+                                  JSONArray iiArr = p.optJSONArray("imageinfo");
+                                  if (iiArr == null || iiArr.length() == 0) continue;
+                                  JSONObject ii = iiArr.optJSONObject(0);
+                                  if (ii == null) continue;
+                                  String mime = ii.optString("mime", "").toLowerCase();
+                                  if (!mime.startsWith("image/") || mime.contains("svg") || mime.contains("tiff")) continue;
+                                  String imageUrl = ii.optString("url", "").trim();
+                                  String thumbUrl = ii.optString("thumburl", imageUrl).trim();
+                                  if (!isHttpUrl(imageUrl)) continue;
+                                  if (!isHttpUrl(thumbUrl)) thumbUrl = imageUrl;
+                                  String rawTitle = p.optString("title", query);
+                                  String cleanTitle = rawTitle.replaceFirst("^File:", "").replaceAll("\\.[^.]+$", "").replace("_", " ").trim();
+                                  String sourceUrl = ii.optString("descriptionurl", imageUrl).trim();
+
+                                  JSONObject item = new JSONObject();
+                                  item.put("id", "wm-" + p.optInt("pageid", page * 100 + i));
+                                  item.put("title", cleanTitle.isEmpty() ? query : cleanTitle);
+                                  item.put("imageUrl", imageUrl);
+                                  item.put("thumbnailUrl", thumbUrl);
+                                  item.put("sourceUrl", isHttpUrl(sourceUrl) ? sourceUrl : imageUrl);
+                                  item.put("domain", "commons.wikimedia.org");
+                                  item.put("width", ii.optInt("width", 0));
+                                  item.put("height", ii.optInt("height", 0));
+                                  results.put(item);
+                              }
+                          }
+                      }
+                      JSONObject out = new JSONObject();
+                      out.put("ok", true);
+                      out.put("results", results);
+                      out.put("hasMore", data.has("continue"));
+                      out.put("source", "wikimedia");
+                      return out;
+                  }
+
+                  private JSONObject searchWikipediaPageImagesNative(String query, int page) throws Exception {
+                      int offset = Math.max(0, (page - 1) * 20);
+                      String encodedQ = URLEncoder.encode(query, "UTF-8");
+                      String apiUrl =
+                          "https://en.wikipedia.org/w/api.php?action=query&format=json"
+                          + "&generator=search&gsrsearch=" + encodedQ
+                          + "&gsrlimit=20&gsroffset=" + offset
+                          + "&prop=pageimages&piprop=original|thumbnail&pithumbsize=960";
+                      String rawJson = httpGetText(apiUrl, WIKI_UA, null, "application/json", 10000);
+                      JSONObject data = new JSONObject(rawJson);
+                      JSONObject queryObj = data.optJSONObject("query");
+                      JSONObject pages = queryObj != null ? queryObj.optJSONObject("pages") : null;
+                      JSONArray results = new JSONArray();
+                      if (pages != null) {
+                          JSONArray names = pages.names();
+                          if (names != null) {
+                              for (int i = 0; i < names.length(); i++) {
+                                  JSONObject p = pages.optJSONObject(names.optString(i));
+                                  if (p == null) continue;
+                                  JSONObject orig = p.optJSONObject("original");
+                                  JSONObject thumb = p.optJSONObject("thumbnail");
+                                  String imageUrl = orig != null ? orig.optString("source", "").trim() : "";
+                                  String thumbUrl = thumb != null ? thumb.optString("source", "").trim() : "";
+                                  if (!isHttpUrl(imageUrl)) imageUrl = thumbUrl;
+                                  if (!isHttpUrl(thumbUrl)) thumbUrl = imageUrl;
+                                  if (!isHttpUrl(imageUrl)) continue;
+                                  if (imageUrl.toLowerCase().contains(".svg")) continue;
+                                  String title = p.optString("title", query).trim();
+                                  String pageUrl = "https://en.wikipedia.org/wiki/" + URLEncoder.encode(title.replace(" ", "_"), "UTF-8");
+
+                                  JSONObject item = new JSONObject();
+                                  item.put("id", "wp-" + p.optInt("pageid", page * 100 + i));
+                                  item.put("title", title);
+                                  item.put("imageUrl", imageUrl);
+                                  item.put("thumbnailUrl", thumbUrl);
+                                  item.put("sourceUrl", pageUrl);
+                                  item.put("domain", "en.wikipedia.org");
+                                  item.put("width", orig != null ? orig.optInt("width", 0) : (thumb != null ? thumb.optInt("width", 0) : 0));
+                                  item.put("height", orig != null ? orig.optInt("height", 0) : (thumb != null ? thumb.optInt("height", 0) : 0));
+                                  results.put(item);
+                              }
+                          }
+                      }
+                      JSONObject out = new JSONObject();
+                      out.put("ok", true);
+                      out.put("results", results);
+                      out.put("hasMore", data.has("continue"));
+                      out.put("source", "wikipedia");
+                      return out;
+                  }
+
                   private JSONObject searchOpenverseNative(String query, int page) throws Exception {
                       String encodedQ = URLEncoder.encode(query, "UTF-8");
                       String apiUrl =
                           "https://api.openverse.org/v1/images/?q=" + encodedQ
                           + "&page_size=24&page=" + Math.max(1, page);
-                      String rawJson = httpGetText(apiUrl, null, "application/json", 10000);
+                      String rawJson = httpGetText(apiUrl, WIKI_UA, null, "application/json", 10000);
                       JSONObject data = new JSONObject(rawJson);
                       JSONArray list = data.optJSONArray("results");
                       JSONArray results = new JSONArray();
@@ -570,6 +768,18 @@ jobs:
                           return jsonResult(false, null, null, "Please enter a search term (e.g. Virat Kohli, IPL, Cricket).");
                       }
                       int safePage = Math.max(1, Math.min(10, page));
+
+                      // 1) Bing Images (rich HD cricket & news photos directly on mobile carrier IPs)
+                      try {
+                          JSONObject bing = searchBingNative(cleaned, safePage);
+                          JSONArray arr = bing.optJSONArray("results");
+                          if (arr != null && arr.length() >= 4) {
+                              return bing.toString();
+                          }
+                      } catch (Exception ignored) {
+                      }
+
+                      // 2) DuckDuckGo Images
                       try {
                           JSONObject ddg = searchDuckDuckGoNative(cleaned, safePage);
                           JSONArray arr = ddg.optJSONArray("results");
@@ -578,12 +788,50 @@ jobs:
                           }
                       } catch (Exception ignored) {
                       }
-                      try {
-                          return searchOpenverseNative(cleaned, safePage).toString();
-                      } catch (Exception e) {
-                          String msg = e.getMessage() != null ? e.getMessage() : "Image search failed.";
-                          return jsonResult(false, null, null, "Image search unavailable: " + msg);
+
+                      // 3) Wikimedia Commons (zero 429s, high-res real photos; retry shorter query if needed)
+                      String shortQ = cleaned.replaceAll("(?i)\\b(cricket|match|photo|photos|image|images|hd|wallpaper|news)\\b", "").replaceAll("\\s+", " ").trim();
+                      String[] wikiQueries = (!shortQ.isEmpty() && !shortQ.equalsIgnoreCase(cleaned))
+                          ? new String[] { cleaned, shortQ }
+                          : new String[] { cleaned };
+                      for (String wq : wikiQueries) {
+                          try {
+                              JSONObject wm = searchWikimediaNative(wq, safePage);
+                              JSONArray arr = wm.optJSONArray("results");
+                              if (arr != null && arr.length() > 0) {
+                                  return wm.toString();
+                              }
+                          } catch (Exception ignored) {
+                          }
                       }
+
+                      // 4) Wikipedia PageImages (reliable backup for players, teams, stadiums & IPL)
+                      for (String wq : wikiQueries) {
+                          try {
+                              JSONObject wp = searchWikipediaPageImagesNative(wq, safePage);
+                              JSONArray arr = wp.optJSONArray("results");
+                              if (arr != null && arr.length() > 0) {
+                                  return wp.toString();
+                              }
+                          } catch (Exception ignored) {
+                          }
+                      }
+
+                      // 5) Openverse (last resort; friendly message if rate-limited)
+                      try {
+                          JSONObject ov = searchOpenverseNative(cleaned, safePage);
+                          JSONArray arr = ov.optJSONArray("results");
+                          if (arr != null && arr.length() > 0) {
+                              return ov.toString();
+                          }
+                      } catch (Exception e) {
+                          String msg = e.getMessage() != null ? e.getMessage() : "";
+                          if (msg.contains("429")) {
+                              return jsonResult(false, null, null, "Abhi image server busy hai — 2 second baad dobara Search dabayein.");
+                          }
+                      }
+
+                      return jsonResult(false, null, null, "Is search ke liye photo nahi mili. Thoda alag naam likh kar Search dabayein.");
                   }
 
                   @JavascriptInterface
@@ -604,18 +852,22 @@ jobs:
                                   conn.setRequestMethod("GET");
                                   conn.setConnectTimeout(8000);
                                   conn.setReadTimeout(12000);
-                                  conn.setRequestProperty("User-Agent", DESKTOP_UA);
+                                  String lowerCur = current.toLowerCase();
+                                  boolean isWiki = lowerCur.contains("wikimedia.org") || lowerCur.contains("wikipedia.org");
+                                  conn.setRequestProperty("User-Agent", isWiki ? WIKI_UA : DESKTOP_UA);
                                   conn.setRequestProperty(
                                       "Accept",
                                       "image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8"
                                   );
-                                  try {
-                                      URL parsed = new URL(current);
-                                      conn.setRequestProperty(
-                                          "Referer",
-                                          parsed.getProtocol() + "://" + parsed.getHost() + "/"
-                                      );
-                                  } catch (Exception ignored) {
+                                  if (!isWiki) {
+                                      try {
+                                          URL parsed = new URL(current);
+                                          conn.setRequestProperty(
+                                              "Referer",
+                                              parsed.getProtocol() + "://" + parsed.getHost() + "/"
+                                          );
+                                      } catch (Exception ignored) {
+                                      }
                                   }
 
                                   int code = conn.getResponseCode();

@@ -266,6 +266,125 @@ async function searchOpenverseImages(
   };
 }
 
+const WIKI_UA =
+  'NewsCastStudio/1.0 (https://github.com/publicsamachar2002-boop/NewsCast-Studio)';
+
+async function searchWikimediaCommons(
+  query: string,
+  page: number,
+): Promise<{ results: ImageSearchResultItem[]; hasMore: boolean }> {
+  const offset = Math.max(0, (page - 1) * 25);
+  const url =
+    `https://commons.wikimedia.org/w/api.php?action=query&format=json` +
+    `&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query)}` +
+    `&gsrlimit=25&gsroffset=${offset}&prop=imageinfo&iiprop=url|size|mime&iiurlwidth=800`;
+  const res = await fetch(url, {
+    headers: { 'User-Agent': WIKI_UA, Accept: 'application/json' },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`Wikimedia search failed (${res.status}).`);
+  const data = (await res.json()) as {
+    error?: unknown;
+    continue?: unknown;
+    query?: {
+      pages?: Record<
+        string,
+        {
+          pageid?: number;
+          title?: string;
+          imageinfo?: Array<{
+            url?: string;
+            thumburl?: string;
+            descriptionurl?: string;
+            mime?: string;
+            width?: number;
+            height?: number;
+          }>;
+        }
+      >;
+    };
+  };
+  if (data.error) throw new Error('Wikimedia search temporarily busy.');
+  const pages = Object.values(data.query?.pages || {});
+  const results: ImageSearchResultItem[] = [];
+  for (let i = 0; i < pages.length; i++) {
+    const p = pages[i];
+    const ii = p.imageinfo?.[0];
+    if (!ii?.url) continue;
+    const mime = (ii.mime || '').toLowerCase();
+    if (!mime.startsWith('image/') || mime.includes('svg') || mime.includes('tiff')) continue;
+    const imageUrl = ii.url.trim();
+    const thumbnailUrl = (ii.thumburl || imageUrl).trim();
+    const sourceUrl = (ii.descriptionurl || imageUrl).trim();
+    const title = (p.title || query)
+      .replace(/^File:/i, '')
+      .replace(/\.[^.]+$/, '')
+      .replace(/_/g, ' ')
+      .trim();
+    results.push({
+      id: `wm-${p.pageid || `${page}-${i}`}`,
+      title: title || query,
+      imageUrl,
+      thumbnailUrl,
+      sourceUrl,
+      domain: 'commons.wikimedia.org',
+      width: Number(ii.width) || 0,
+      height: Number(ii.height) || 0,
+    });
+  }
+  return { results, hasMore: Boolean(data.continue) };
+}
+
+async function searchWikipediaPageImages(
+  query: string,
+  page: number,
+): Promise<{ results: ImageSearchResultItem[]; hasMore: boolean }> {
+  const offset = Math.max(0, (page - 1) * 20);
+  const url =
+    `https://en.wikipedia.org/w/api.php?action=query&format=json` +
+    `&generator=search&gsrsearch=${encodeURIComponent(query)}` +
+    `&gsrlimit=20&gsroffset=${offset}&prop=pageimages&piprop=original|thumbnail&pithumbsize=960`;
+  const res = await fetch(url, {
+    headers: { 'User-Agent': WIKI_UA, Accept: 'application/json' },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`Wikipedia search failed (${res.status}).`);
+  const data = (await res.json()) as {
+    continue?: unknown;
+    query?: {
+      pages?: Record<
+        string,
+        {
+          pageid?: number;
+          title?: string;
+          original?: { source?: string; width?: number; height?: number };
+          thumbnail?: { source?: string; width?: number; height?: number };
+        }
+      >;
+    };
+  };
+  const pages = Object.values(data.query?.pages || {});
+  const results: ImageSearchResultItem[] = [];
+  for (let i = 0; i < pages.length; i++) {
+    const p = pages[i];
+    const imageUrl = (p.original?.source || p.thumbnail?.source || '').trim();
+    const thumbnailUrl = (p.thumbnail?.source || imageUrl).trim();
+    if (!imageUrl || imageUrl.toLowerCase().includes('.svg')) continue;
+    const title = (p.title || query).trim();
+    results.push({
+      id: `wp-${p.pageid || `${page}-${i}`}`,
+      title,
+      imageUrl,
+      thumbnailUrl,
+      sourceUrl: `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}`,
+      domain: 'en.wikipedia.org',
+      width: Number(p.original?.width || p.thumbnail?.width) || 0,
+      height: Number(p.original?.height || p.thumbnail?.height) || 0,
+    });
+  }
+  return { results, hasMore: Boolean(data.continue) };
+}
+
 function normalizeMime(raw: unknown): string {
   if (typeof raw !== 'string') return 'audio/wav';
   const base = raw.split(';')[0].trim().toLowerCase();
@@ -367,15 +486,49 @@ async function createApp() {
         return;
       }
     } catch {
-      // fall through to Openverse backup
+      // fall through to reliable Wikimedia / Wikipedia backups
+    }
+
+    const shortQ = query
+      .replace(/\b(cricket|match|photo|photos|image|images|hd|wallpaper|news)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const wikiQueries = shortQ && shortQ.toLowerCase() !== query.toLowerCase() ? [query, shortQ] : [query];
+
+    for (const wq of wikiQueries) {
+      try {
+        const wm = await searchWikimediaCommons(wq, page);
+        if (wm.results.length > 0) {
+          res.json({ results: wm.results, hasMore: wm.hasMore, source: 'wikimedia' });
+          return;
+        }
+      } catch {
+        // try next source
+      }
+    }
+
+    for (const wq of wikiQueries) {
+      try {
+        const wp = await searchWikipediaPageImages(wq, page);
+        if (wp.results.length > 0) {
+          res.json({ results: wp.results, hasMore: wp.hasMore, source: 'wikipedia' });
+          return;
+        }
+      } catch {
+        // try next source
+      }
     }
 
     try {
       const ov = await searchOpenverseImages(query, page);
       res.json({ results: ov.results, hasMore: ov.hasMore, source: 'openverse' });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Image search is temporarily unavailable.';
-      res.status(502).json({ error: msg });
+      const msg = err instanceof Error ? err.message : '';
+      res.status(502).json({
+        error: msg.includes('429')
+          ? 'Abhi image server busy hai — 2 second baad dobara Search dabayein.'
+          : msg || 'Image search is temporarily unavailable.',
+      });
     }
   });
 
@@ -392,12 +545,15 @@ async function createApp() {
       let upstream: globalThis.Response | null = null;
 
       for (let hop = 0; hop < 4; hop++) {
+        const isWiki =
+          currentUrl.hostname.toLowerCase().includes('wikimedia.org') ||
+          currentUrl.hostname.toLowerCase().includes('wikipedia.org');
         upstream = await fetch(currentUrl.toString(), {
           redirect: 'manual',
           headers: {
-            'User-Agent': BROWSER_UA,
+            'User-Agent': isWiki ? WIKI_UA : BROWSER_UA,
             Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
-            Referer: `${currentUrl.origin}/`,
+            ...(isWiki ? {} : { Referer: `${currentUrl.origin}/` }),
           },
           signal: AbortSignal.timeout(12000),
         });
