@@ -62,6 +62,20 @@ jobs:
           npx cap sync android
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
 
+      - name: Apply Breaking 24 Sports APK Launcher Icons
+        shell: bash
+        run: |
+          if [ -d "android-assets" ]; then
+            cp -rf android-assets/mipmap-* android/app/src/main/res/
+          fi
+          mkdir -p android/app/src/main/res/values
+          cat << 'XML_EOF' > android/app/src/main/res/values/ic_launcher_background.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#070B18</color>
+          </resources>
+          XML_EOF
+
       - name: Inject Native Gallery Saver and Direct Social Share Bridge
         shell: bash
         run: |

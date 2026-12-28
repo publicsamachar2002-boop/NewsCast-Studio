@@ -12,14 +12,14 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
           name: 'NewsCast Studio',
           short_name: 'NewsCast',
           description: 'Create broadcast news videos with animated headlines, images, scrolling tickers, audio sync, and direct export.',
-          theme_color: '#0B0E14',
-          background_color: '#0B0E14',
+          theme_color: '#070B18',
+          background_color: '#070B18',
           display: 'standalone',
           orientation: 'any',
           start_url: '/',

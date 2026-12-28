@@ -11,11 +11,28 @@ import {
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
-/** Direct public Android APK download & release links (no GitHub sign-in needed!) */
+/** Verified live public Android APK download & release links (NO ZIP, NO GitHub sign-in needed) */
 export const APK_DIRECT_DOWNLOAD_URL =
   'https://github.com/publicsamachar2002-boop/NewsCast-Studio/releases/download/latest/NewsCast-Studio.apk';
 export const APK_RELEASES_PAGE_URL =
-  'https://github.com/publicsamachar2002-boop/NewsCast-Studio/releases';
+  'https://github.com/publicsamachar2002-boop/NewsCast-Studio/releases/tag/latest';
+export const PUBLIC_WEB_APP_URL =
+  'https://ais-pre-ciyh4kw4bzvym25wmhb47k-97836227275.asia-northeast1.run.app';
+
+function getGenuineWebAppUrl(): string {
+  if (typeof window !== 'undefined') {
+    const origin = window.location.origin;
+    const isLocalOrDev =
+      !origin.startsWith('https://') ||
+      origin.includes('localhost') ||
+      origin.includes('127.0.0.1') ||
+      origin.includes('ais-dev-');
+    if (!isLocalOrDev) {
+      return origin;
+    }
+  }
+  return PUBLIC_WEB_APP_URL;
+}
 
 interface AppShareModalProps {
   open: boolean;
@@ -29,10 +46,7 @@ export const AppShareModal: React.FC<AppShareModalProps> = ({ open, onClose }) =
 
   if (!open) return null;
 
-  const webAppUrl =
-    typeof window !== 'undefined' && window.location.origin.startsWith('http')
-      ? window.location.origin
-      : 'https://github.com/publicsamachar2002-boop/NewsCast-Studio/releases';
+  const webAppUrl = getGenuineWebAppUrl();
 
   const handleCopy = async (text: string, key: 'web' | 'apk') => {
     setShareNote('');
@@ -63,7 +77,7 @@ export const AppShareModal: React.FC<AppShareModalProps> = ({ open, onClose }) =
     setShareNote('');
     const ok = await install();
     if (ok) {
-      setShareNote('NewsCast Studio installed on your home screen!');
+      setShareNote('App installed on your home screen!');
     }
   };
 
@@ -75,27 +89,27 @@ export const AppShareModal: React.FC<AppShareModalProps> = ({ open, onClose }) =
       aria-labelledby="app-share-modal-title"
     >
       <div className="flex max-h-[90dvh] w-full max-w-md flex-col rounded-xl border border-slate-700/80 bg-[#121722] shadow-2xl overflow-hidden">
-        {/* Header */}
+        {/* Header with Breaking 24 Sports App Logo */}
         <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-4 py-3.5">
           <div className="flex items-center gap-2.5">
             <img
               src="/pwa-192x192.png"
-              alt="NewsCast Studio"
-              className="h-8 w-8 rounded-lg border border-slate-700"
+              alt="Breaking 24 Sports — NewsCast Studio"
+              className="h-10 w-10 rounded-lg border border-slate-700 object-cover bg-[#070B18]"
             />
             <div>
               <h2 id="app-share-modal-title" className="text-sm sm:text-base font-bold text-white leading-tight">
-                Install &amp; Share App
+                Download &amp; Share App
               </h2>
               <p className="text-[11px] text-slate-400">
-                Direct APK &amp; one-tap home screen install
+                Direct APK (no ZIP) &amp; genuine share link
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close install dialog"
+            aria-label="Close share dialog"
             className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
           >
             <X className="h-4 w-4" />
@@ -104,50 +118,18 @@ export const AppShareModal: React.FC<AppShareModalProps> = ({ open, onClose }) =
 
         {/* Body */}
         <div className="studio-scroll flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
-          {/* 1) One-Tap Install on Phone (PWA) */}
-          <div className="rounded-lg border border-slate-800 bg-[#0B0E14] p-3.5 space-y-2.5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-white">
-              <Smartphone className="h-4 w-4 text-[#F59E0B] shrink-0" />
-              <span>Install on This Phone</span>
-            </div>
-
-            {isInstalled ? (
-              <div className="flex items-center gap-2 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
-                <span>Already installed on this device!</span>
-              </div>
-            ) : isInstallable ? (
-              <button
-                type="button"
-                onClick={handleInstallClick}
-                className="flex w-full items-center justify-center gap-2 rounded-md bg-[#E11D48] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-[#BE123C] transition-colors"
-              >
-                <Download className="h-4 w-4 shrink-0" />
-                Install NewsCast Studio
-              </button>
-            ) : isIOS ? (
-              <p className="text-[11px] text-slate-300 leading-relaxed">
-                On iPhone / iPad Safari: tap the <strong className="text-white">Share</strong> button at the bottom, then tap <strong className="text-white">Add to Home Screen</strong>.
-              </p>
-            ) : (
-              <p className="text-[11px] text-slate-300 leading-relaxed">
-                Open this app link in <strong className="text-white">Chrome</strong>, tap the <strong className="text-white">⋮ menu</strong> at top-right, then tap <strong className="text-white">Install app</strong> / <strong className="text-white">Add to Home screen</strong>.
-              </p>
-            )}
-          </div>
-
-          {/* 2) Direct Android APK Download (No GitHub Sign-in needed!) */}
-          <div className="rounded-lg border border-slate-800 bg-[#0B0E14] p-3.5 space-y-2.5">
+          {/* 1) Primary Direct Android APK (Raw .APK, NO ZIP, NO GitHub Login!) */}
+          <div className="rounded-lg border border-emerald-500/35 bg-[#0B0E14] p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-white">
-                Direct Android APK
+              <span className="text-xs font-bold text-white">
+                Android APK Download (No ZIP)
               </span>
-              <span className="text-[10px] font-medium text-emerald-300">
-                No sign-in needed
+              <span className="text-[10px] font-semibold text-emerald-300">
+                Direct .APK
               </span>
             </div>
-            <p className="text-[11px] text-slate-400 leading-snug">
-              Downloads raw <span className="font-mono text-slate-200">NewsCast-Studio.apk</span> directly from Releases (no ZIP extraction needed).
+            <p className="text-[11px] text-slate-300 leading-snug">
+              Share this genuine link with anyone on WhatsApp, Telegram, or Facebook — downloads the raw <span className="font-mono text-white">NewsCast-Studio.apk</span> directly without login.
             </p>
             <div className="flex items-center gap-2 rounded-md border border-slate-800 bg-[#121722] px-2.5 py-2">
               <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-300">
@@ -167,29 +149,29 @@ export const AppShareModal: React.FC<AppShareModalProps> = ({ open, onClose }) =
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <a
-                href={APK_DIRECT_DOWNLOAD_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 transition-colors"
-              >
-                <Download className="h-3.5 w-3.5 shrink-0" />
-                Download APK
-              </a>
               <button
                 type="button"
                 onClick={() =>
                   handleNativeShare(
                     'NewsCast Studio APK',
-                    'Download & install NewsCast Studio on Android:',
+                    'Download NewsCast Studio directly (Android APK, no ZIP):',
                     APK_DIRECT_DOWNLOAD_URL,
                   )
                 }
-                className="flex items-center justify-center gap-1.5 rounded-md border border-slate-700 bg-[#171E2E] px-3 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors"
+                className="flex items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3 py-2.5 text-xs font-semibold text-white hover:bg-emerald-500 transition-colors"
               >
                 <Share2 className="h-3.5 w-3.5 shrink-0" />
                 Share APK Link
               </button>
+              <a
+                href={APK_DIRECT_DOWNLOAD_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20 transition-colors"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                Download APK
+              </a>
             </div>
             <a
               href={APK_RELEASES_PAGE_URL}
@@ -198,14 +180,14 @@ export const AppShareModal: React.FC<AppShareModalProps> = ({ open, onClose }) =
               className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-white underline"
             >
               <ExternalLink className="h-3 w-3" />
-              Open GitHub Releases page
+              Open download page in Chrome
             </a>
           </div>
 
-          {/* 3) Share Genuine Web App Link */}
+          {/* 2) Genuine Web App Link (Runs on any Android/iPhone browser) */}
           <div className="rounded-lg border border-slate-800 bg-[#0B0E14] p-3.5 space-y-2.5">
             <div className="text-xs font-semibold text-white">
-              Share App Link (Works on Any Phone)
+              Share App Link (Any Phone)
             </div>
             <div className="flex items-center gap-2 rounded-md border border-slate-800 bg-[#121722] px-2.5 py-2">
               <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-300">
@@ -229,15 +211,47 @@ export const AppShareModal: React.FC<AppShareModalProps> = ({ open, onClose }) =
               onClick={() =>
                 handleNativeShare(
                   'NewsCast Studio',
-                  'Make broadcast news videos right on your phone with NewsCast Studio:',
+                  'Create broadcast news videos right on your phone with NewsCast Studio:',
                   webAppUrl,
                 )
               }
               className="flex w-full items-center justify-center gap-2 rounded-md border border-slate-700 bg-[#171E2E] px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 transition-colors"
             >
               <Share2 className="h-3.5 w-3.5 shrink-0" />
-              Share App Link
+              Share Web App Link
             </button>
+          </div>
+
+          {/* 3) One-Tap Install on This Phone (PWA) */}
+          <div className="rounded-lg border border-slate-800 bg-[#0B0E14] p-3.5 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-white">
+              <Smartphone className="h-4 w-4 text-[#F59E0B] shrink-0" />
+              <span>Install on This Phone</span>
+            </div>
+
+            {isInstalled ? (
+              <div className="flex items-center gap-2 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>Already installed on this device!</span>
+              </div>
+            ) : isInstallable ? (
+              <button
+                type="button"
+                onClick={handleInstallClick}
+                className="flex w-full items-center justify-center gap-2 rounded-md bg-[#E11D48] px-4 py-2 text-xs font-semibold text-white hover:bg-[#BE123C] transition-colors"
+              >
+                <Download className="h-4 w-4 shrink-0" />
+                Install App Icon
+              </button>
+            ) : isIOS ? (
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                On iPhone / iPad Safari: tap <strong className="text-white">Share</strong> then <strong className="text-white">Add to Home Screen</strong>.
+              </p>
+            ) : (
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                In Chrome, tap <strong className="text-white">⋮ menu</strong> then <strong className="text-white">Install app</strong> / <strong className="text-white">Add to Home screen</strong>.
+              </p>
+            )}
           </div>
 
           {shareNote && (

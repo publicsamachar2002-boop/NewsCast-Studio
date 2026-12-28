@@ -25,12 +25,15 @@ import {
   computeSyncedCuePoints,
   getAudioDurationsFromCues,
 } from './engine/audioAnalyzer';
+import { transcribeAudioToHindiSlides } from './engine/audioTranscriber';
+import { alignExactScriptToAudio } from './engine/scriptAligner';
 import { Share2 } from 'lucide-react';
 import { captureCurrentFramePng } from './engine/exporter';
 import { CanvasStage } from './components/CanvasStage';
 import { InspectorPanels, StudioTab } from './components/InspectorPanels';
 import { ExportModal } from './components/ExportModal';
 import { AppShareModal } from './components/AppShareModal';
+import { ImageSearchModal } from './components/ImageSearchModal';
 
 const STORAGE_KEY = 'newscast-studio-project-v1';
 
@@ -77,9 +80,15 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [shareAppOpen, setShareAppOpen] = useState(false);
+  const [imageSearchOpen, setImageSearchOpen] = useState(false);
+  const [imageSearchTargetIdx, setImageSearchTargetIdx] = useState<number | null>(null);
   const [audioTrack, setAudioTrack] = useState<AnalyzedAudioTrack | null>(null);
   const [audioAnalyzing, setAudioAnalyzing] = useState(false);
   const [audioError, setAudioError] = useState('');
+  const [transcribing, setTranscribing] = useState(false);
+  const [transcribeStatus, setTranscribeStatus] = useState('');
+  const [aligning, setAligning] = useState(false);
+  const [alignStatus, setAlignStatus] = useState('');
   const [slideImages, setSlideImages] = useState<Record<string, LoadedSlideImage>>({});
 
   const audioRef = useRef<BroadcastAudioEngine | null>(null);
@@ -164,12 +173,101 @@ export default function App() {
   const handleRemoveAudio = useCallback(() => {
     setIsPlaying(false);
     setAudioError('');
+    setTranscribeStatus('');
+    setAlignStatus('');
     if (audioElRef.current) {
       audioElRef.current.pause();
       audioElRef.current.currentTime = 0;
     }
     setAudioTrack(null);
   }, []);
+
+  const handleAlignScript = useCallback(async () => {
+    if (!audioTrack || aligning || transcribing) return;
+    setIsPlaying(false);
+    setAudioError('');
+    setTranscribeStatus('');
+    setAligning(true);
+    setAlignStatus('Script aur audio ready kar raha hoon…');
+    try {
+      const alignedSlides = await alignExactScriptToAudio(
+        project.script,
+        audioTrack,
+        project.animationMode,
+        (p) => setAlignStatus(p.statusText),
+      );
+      setProject((prev) => ({
+        ...prev,
+        targetDuration: Math.max(10, Math.min(900, Math.round(audioTrack.duration))),
+        durationMode: 'auto-fit',
+        loopToFill: false,
+        customSlides: alignedSlides,
+        audio: {
+          ...prev.audio,
+          enabled: true,
+          autoSyncToAudio: true,
+        },
+      }));
+      if (audioElRef.current) {
+        audioElRef.current.currentTime = 0;
+      }
+      lastSlideIdxRef.current = -1;
+      setCurrentTime(0);
+      setAlignStatus(`${alignedSlides.length} exact script slides audio ke exact time par lock ho gayi!`);
+    } catch (err) {
+      setAlignStatus('');
+      setAudioError(
+        err instanceof Error
+          ? err.message
+          : 'Script ko audio ke saath match nahi kar paaye.',
+      );
+    } finally {
+      setAligning(false);
+    }
+  }, [audioTrack, aligning, transcribing, project.script, project.animationMode]);
+
+  const handleTranscribeHindi = useCallback(async () => {
+    if (!audioTrack || transcribing) return;
+    setIsPlaying(false);
+    setAudioError('');
+    setTranscribing(true);
+    setTranscribeStatus('Audio ready kar raha hoon…');
+    try {
+      const { script, slides: hindiSlides } = await transcribeAudioToHindiSlides(
+        audioTrack.audioBuffer,
+        project.animationMode,
+        (p) => setTranscribeStatus(p.statusText),
+      );
+      setProject((prev) => ({
+        ...prev,
+        script,
+        targetDuration: Math.max(10, Math.min(900, Math.round(audioTrack.duration))),
+        durationMode: 'auto-fit',
+        loopToFill: false,
+        customSlides: hindiSlides,
+        audio: {
+          ...prev.audio,
+          enabled: true,
+          autoSyncToAudio: true,
+        },
+      }));
+      if (audioElRef.current) {
+        audioElRef.current.currentTime = 0;
+      }
+      lastSlideIdxRef.current = -1;
+      setCurrentTime(0);
+      setTranscribeStatus(`${hindiSlides.length} Hindi slides audio ke exact time par set ho gayi!`);
+    } catch (err) {
+      setTranscribeStatus('');
+      setAudioError(
+        err instanceof Error
+          ? err.message
+          : 'Audio ko Hindi text mein convert nahi kar paaye.',
+      );
+    } finally {
+      setTranscribing(false);
+    }
+  }, [audioTrack, transcribing, project.animationMode]);
 
   const parsedSlides = useMemo(
     () =>
@@ -643,6 +741,38 @@ export default function App() {
     [loadImageAsset, ensureCustomSlides, slides.length, activeSlideIndex],
   );
 
+  const handleAddSearchedImageFile = useCallback(
+    async (file: File, label?: string) => {
+      const asset = await loadImageAsset(file);
+      setSlideImages((prev) => ({ ...prev, [asset.id]: asset }));
+      const insertAt = Math.min(slides.length, activeSlideIndex + 1);
+      const directions = ['zoom-burst', 'from-left', 'from-right', 'from-bottom', 'from-top'] as const;
+      ensureCustomSlides((list) => {
+        const cleanTitle = (label || file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' '))
+          .trim()
+          .slice(0, 72);
+        const newSlide: Slide = {
+          id: `web-img-${Date.now()}`,
+          headline: cleanTitle || 'Breaking Update',
+          body: '',
+          tag: 'PHOTO',
+          animation: directions[insertAt % directions.length],
+          layout: 'lower-third',
+          duration: 6,
+          mediaMode: 'image',
+          imageId: asset.id,
+          imageFit: 'cover',
+          imageKenBurns: true,
+        };
+        const safeIdx = Math.min(list.length, Math.max(0, insertAt));
+        list.splice(safeIdx, 0, newSlide);
+        return list;
+      });
+      window.setTimeout(() => handleJumpToSlide(insertAt), 40);
+    },
+    [loadImageAsset, slides.length, activeSlideIndex, ensureCustomSlides, handleJumpToSlide],
+  );
+
   const handleResetSlidesToScript = useCallback(() => {
     handleUpdateProject({ customSlides: null });
     setCurrentTime(0);
@@ -685,27 +815,33 @@ export default function App() {
       } else if (e.key === 'Escape') {
         if (exportOpen) setExportOpen(false);
         else if (shareAppOpen) setShareAppOpen(false);
+        else if (imageSearchOpen) setImageSearchOpen(false);
         else if (isFullscreen) setIsFullscreen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay, handleNextSlide, handlePrevSlide, handleToggleFullscreen, exportOpen, shareAppOpen, isFullscreen]);
+  }, [handleTogglePlay, handleNextSlide, handlePrevSlide, handleToggleFullscreen, exportOpen, shareAppOpen, imageSearchOpen, isFullscreen]);
 
   return (
     <div className="flex h-[100dvh] w-full max-w-full flex-col overflow-hidden bg-[#0B0E14] text-[#F1F5F9]">
       {/* Top Bar: Clean 2-row compact bar on mobile, single-row 3-zone bar on desktop */}
       <header className="flex shrink-0 flex-wrap items-center justify-between border-b border-slate-800/90 bg-[#0F131C] px-3 pt-[env(safe-area-inset-top)] lg:h-14 lg:flex-nowrap lg:gap-8 lg:px-6 lg:pt-0">
-        {/* Zone 1: Brand wordmark */}
+        {/* Zone 1: Brand icon & wordmark */}
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
             setActiveTab('editor');
           }}
-          className="order-1 py-2.5 lg:py-0 font-[family-name:var(--font-display)] text-lg sm:text-xl font-extrabold tracking-wide text-white whitespace-nowrap shrink-0"
+          className="order-1 flex items-center gap-2 py-2 lg:py-0 font-[family-name:var(--font-display)] text-base sm:text-xl font-extrabold tracking-wide text-white whitespace-nowrap shrink-0"
         >
-          NewsCast Studio
+          <img
+            src="/pwa-192x192.png"
+            alt="Breaking 24 Sports"
+            className="h-7 w-7 rounded-md border border-slate-700/80 object-cover bg-[#070B18] shrink-0"
+          />
+          <span>NewsCast Studio</span>
         </a>
 
         {/* Zone 2: 4 clean single-line navigation tabs (full-width row on mobile) */}
@@ -735,12 +871,12 @@ export default function App() {
           <button
             type="button"
             onClick={() => setShareAppOpen(true)}
-            aria-label="Install or Share App"
-            title="Install or Share App"
-            className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-[#171E2E] px-2.5 py-1.5 lg:px-3 lg:py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            aria-label="Share or Download App"
+            title="Share or Download App"
+            className="flex items-center gap-1 rounded-md border border-slate-700 bg-[#171E2E] px-2.5 py-1.5 lg:px-3 lg:py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
             <Share2 className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden sm:inline">Install / Share</span>
+            <span>Share</span>
           </button>
           <button
             type="button"
@@ -780,10 +916,20 @@ export default function App() {
             audioError={audioError}
             onUploadAudio={handleUploadAudio}
             onRemoveAudio={handleRemoveAudio}
+            onTranscribeHindi={handleTranscribeHindi}
+            transcribing={transcribing}
+            transcribeStatus={transcribeStatus}
+            onAlignScript={handleAlignScript}
+            aligning={aligning}
+            alignStatus={alignStatus}
             slideImages={slideImages}
             onAttachSlideImage={handleAttachSlideImage}
             onRemoveSlideImage={handleRemoveSlideImage}
             onAddImageSlides={handleAddImageSlides}
+            onOpenImageSearch={(idx) => {
+              setImageSearchTargetIdx(idx);
+              setImageSearchOpen(true);
+            }}
           />
         </aside>
 
@@ -853,6 +999,16 @@ export default function App() {
       <AppShareModal
         open={shareAppOpen}
         onClose={() => setShareAppOpen(false)}
+      />
+
+      {/* Online Image Search Modal (Cricket & News Photos) */}
+      <ImageSearchModal
+        open={imageSearchOpen}
+        targetSlideIndex={imageSearchTargetIdx}
+        totalSlides={slides.length}
+        onAddImageFileAsSlide={handleAddSearchedImageFile}
+        onAttachImageFileToSlide={handleAttachSlideImage}
+        onClose={() => setImageSearchOpen(false)}
       />
     </div>
   );
