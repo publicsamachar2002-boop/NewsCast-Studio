@@ -34,6 +34,8 @@ import { InspectorPanels, StudioTab } from './components/InspectorPanels';
 import { ExportModal } from './components/ExportModal';
 import { AppShareModal } from './components/AppShareModal';
 import { ImageSearchModal } from './components/ImageSearchModal';
+import { VoiceoverModal } from './components/VoiceoverModal';
+import { GeneratedVoiceoverResult } from './engine/ttsGenerator';
 
 const STORAGE_KEY = 'newscast-studio-project-v1';
 
@@ -81,6 +83,7 @@ export default function App() {
   const [exportOpen, setExportOpen] = useState(false);
   const [shareAppOpen, setShareAppOpen] = useState(false);
   const [imageSearchOpen, setImageSearchOpen] = useState(false);
+  const [voiceoverOpen, setVoiceoverOpen] = useState(false);
   const [imageSearchTargetIdx, setImageSearchTargetIdx] = useState<number | null>(null);
   const [audioTrack, setAudioTrack] = useState<AnalyzedAudioTrack | null>(null);
   const [audioAnalyzing, setAudioAnalyzing] = useState(false);
@@ -268,6 +271,45 @@ export default function App() {
       setTranscribing(false);
     }
   }, [audioTrack, transcribing, project.animationMode]);
+
+  const handleApplyVoiceover = useCallback(
+    async (result: GeneratedVoiceoverResult, scriptUsed: string) => {
+      setIsPlaying(false);
+      setAudioError('');
+      setAudioAnalyzing(true);
+      try {
+        const analyzed = await analyzeAudioFile(result.file);
+        setAudioTrack(analyzed);
+        setProject((prev) => ({
+          ...prev,
+          script: scriptUsed,
+          targetDuration: Math.max(10, Math.min(900, Math.round(analyzed.duration))),
+          durationMode: 'auto-fit',
+          loopToFill: false,
+          customSlides: result.slides,
+          audio: {
+            ...prev.audio,
+            enabled: true,
+            ambientBed: false,
+            autoSyncToAudio: true,
+          },
+        }));
+        if (audioElRef.current) {
+          audioElRef.current.currentTime = 0;
+        }
+        lastSlideIdxRef.current = -1;
+        setCurrentTime(0);
+        setAlignStatus(`${result.slides.length} slides voiceover ke exact time par auto-sync ho gayi!`);
+      } catch (err) {
+        setAudioError(
+          err instanceof Error ? err.message : 'Generated audio load nahi ho saka.',
+        );
+      } finally {
+        setAudioAnalyzing(false);
+      }
+    },
+    [],
+  );
 
   const parsedSlides = useMemo(
     () =>
@@ -815,13 +857,14 @@ export default function App() {
       } else if (e.key === 'Escape') {
         if (exportOpen) setExportOpen(false);
         else if (shareAppOpen) setShareAppOpen(false);
+        else if (voiceoverOpen) setVoiceoverOpen(false);
         else if (imageSearchOpen) setImageSearchOpen(false);
         else if (isFullscreen) setIsFullscreen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay, handleNextSlide, handlePrevSlide, handleToggleFullscreen, exportOpen, shareAppOpen, imageSearchOpen, isFullscreen]);
+  }, [handleTogglePlay, handleNextSlide, handlePrevSlide, handleToggleFullscreen, exportOpen, shareAppOpen, voiceoverOpen, imageSearchOpen, isFullscreen]);
 
   return (
     <div className="flex h-[100dvh] w-full max-w-full flex-col overflow-hidden bg-[#0B0E14] text-[#F1F5F9]">
@@ -930,6 +973,7 @@ export default function App() {
               setImageSearchTargetIdx(idx);
               setImageSearchOpen(true);
             }}
+            onOpenVoiceover={() => setVoiceoverOpen(true)}
           />
         </aside>
 
@@ -1009,6 +1053,15 @@ export default function App() {
         onAddImageFileAsSlide={handleAddSearchedImageFile}
         onAttachImageFileToSlide={handleAttachSlideImage}
         onClose={() => setImageSearchOpen(false)}
+      />
+
+      {/* Free Text-to-Audio Voiceover Generator (8-10+ Min) */}
+      <VoiceoverModal
+        open={voiceoverOpen}
+        initialScript={project.script}
+        animationMode={project.animationMode}
+        onApplyVoiceover={handleApplyVoiceover}
+        onClose={() => setVoiceoverOpen(false)}
       />
     </div>
   );

@@ -94,6 +94,9 @@ jobs:
           import android.os.Bundle;
           import android.os.Environment;
           import android.provider.MediaStore;
+          import android.speech.tts.TextToSpeech;
+          import android.speech.tts.UtteranceProgressListener;
+          import android.speech.tts.Voice;
           import android.util.Base64;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebView;
@@ -107,12 +110,22 @@ jobs:
           import java.io.InputStream;
           import java.io.InputStreamReader;
           import java.io.OutputStream;
+          import java.io.RandomAccessFile;
           import java.net.HttpURLConnection;
           import java.net.URI;
           import java.net.URL;
           import java.net.URLEncoder;
+          import java.util.ArrayList;
           import java.util.HashSet;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
           import java.util.Set;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.concurrent.CountDownLatch;
+          import java.util.concurrent.TimeUnit;
+          import java.util.concurrent.atomic.AtomicBoolean;
+          import java.util.concurrent.atomic.AtomicInteger;
           import java.util.regex.Matcher;
           import java.util.regex.Pattern;
           import org.json.JSONArray;
@@ -1007,6 +1020,509 @@ jobs:
                           return jsonResult(false, null, null, e.getMessage());
                       }
                   }
+
+                  // ===== FREE UNLIMITED NATIVE ANDROID TEXT-TO-AUDIO ENGINE (8-15+ MIN WAV) =====
+                  private final Map<String, JSONObject> ttsJobs = new ConcurrentHashMap<String, JSONObject>();
+                  private final Map<String, AtomicBoolean> ttsCancelFlags = new ConcurrentHashMap<String, AtomicBoolean>();
+
+                  private int readLeInt(byte[] buf, int off) {
+                      return (buf[off] & 0xFF)
+                          | ((buf[off + 1] & 0xFF) << 8)
+                          | ((buf[off + 2] & 0xFF) << 16)
+                          | ((buf[off + 3] & 0xFF) << 24);
+                  }
+
+                  private int readLeShort(byte[] buf, int off) {
+                      return (buf[off] & 0xFF) | ((buf[off + 1] & 0xFF) << 8);
+                  }
+
+                  private void writeLeInt(byte[] buf, int off, int val) {
+                      buf[off] = (byte) (val & 0xFF);
+                      buf[off + 1] = (byte) ((val >> 8) & 0xFF);
+                      buf[off + 2] = (byte) ((val >> 16) & 0xFF);
+                      buf[off + 3] = (byte) ((val >> 24) & 0xFF);
+                  }
+
+                  private void writeLeShort(byte[] buf, int off, int val) {
+                      buf[off] = (byte) (val & 0xFF);
+                      buf[off + 1] = (byte) ((val >> 8) & 0xFF);
+                  }
+
+                  private byte[] buildWavHeader(int dataSize, int sampleRate, int channels, int bitsPerSample) {
+                      byte[] h = new byte[44];
+                      int byteRate = sampleRate * channels * (bitsPerSample / 8);
+                      int blockAlign = channels * (bitsPerSample / 8);
+                      h[0] = 'R'; h[1] = 'I'; h[2] = 'F'; h[3] = 'F';
+                      writeLeInt(h, 4, 36 + dataSize);
+                      h[8] = 'W'; h[9] = 'A'; h[10] = 'V'; h[11] = 'E';
+                      h[12] = 'f'; h[13] = 'm'; h[14] = 't'; h[15] = ' ';
+                      writeLeInt(h, 16, 16);
+                      writeLeShort(h, 20, 1); // PCM
+                      writeLeShort(h, 22, channels);
+                      writeLeInt(h, 24, sampleRate);
+                      writeLeInt(h, 28, byteRate);
+                      writeLeShort(h, 32, blockAlign);
+                      writeLeShort(h, 34, bitsPerSample);
+                      h[36] = 'd'; h[37] = 'a'; h[38] = 't'; h[39] = 'a';
+                      writeLeInt(h, 40, dataSize);
+                      return h;
+                  }
+
+                  // Parses RIFF WAV subchunks safely (returns [sampleRate, channels, bitsPerSample, dataOffset, dataSize])
+                  private int[] parseWavFileInfo(File f) throws Exception {
+                      byte[] data = new byte[(int) Math.min(f.length(), 4096)];
+                      FileInputStream fis = new FileInputStream(f);
+                      int readLen;
+                      try {
+                          readLen = fis.read(data);
+                      } finally {
+                          fis.close();
+                      }
+                      if (readLen < 44) return null;
+                      int sampleRate = 22050;
+                      int channels = 1;
+                      int bitsPerSample = 16;
+                      int dataOffset = 44;
+                      int dataSize = (int) Math.max(0, f.length() - 44);
+                      int pos = 12;
+                      boolean foundFmt = false;
+                      boolean foundData = false;
+                      while (pos + 8 <= readLen) {
+                          String id = new String(data, pos, 4, "US-ASCII");
+                          int chunkSize = readLeInt(data, pos + 4);
+                          if ("fmt ".equals(id) && pos + 8 + 16 <= readLen) {
+                              channels = Math.max(1, readLeShort(data, pos + 10));
+                              sampleRate = Math.max(8000, readLeInt(data, pos + 12));
+                              bitsPerSample = Math.max(8, readLeShort(data, pos + 22));
+                              foundFmt = true;
+                          } else if ("data".equals(id)) {
+                              dataOffset = pos + 8;
+                              dataSize = chunkSize > 0
+                                  ? Math.min(chunkSize, (int) Math.max(0, f.length() - dataOffset))
+                                  : (int) Math.max(0, f.length() - dataOffset);
+                              foundData = true;
+                              break;
+                          }
+                          if (chunkSize < 0) break;
+                          pos += 8 + chunkSize + (chunkSize & 1);
+                      }
+                      if (!foundFmt && !foundData) return null;
+                      return new int[] { sampleRate, channels, bitsPerSample, dataOffset, dataSize };
+                  }
+
+                  private void updateTtsStatus(String jobId, JSONObject obj) {
+                      ttsJobs.put(jobId, obj);
+                  }
+
+                  private Voice pickBestTtsVoice(TextToSpeech tts, Locale targetLocale, String preferredGender) {
+                      try {
+                          Set<Voice> voices = tts.getVoices();
+                          if (voices == null || voices.isEmpty()) return null;
+                          String targetLang = targetLocale.getLanguage().toLowerCase();
+                          String targetCountry = targetLocale.getCountry().toLowerCase();
+                          List<Voice> candidates = new ArrayList<Voice>();
+                          for (Voice v : voices) {
+                              Locale vl = v.getLocale();
+                              if (vl == null) continue;
+                              if (vl.getLanguage().toLowerCase().equals(targetLang)) {
+                                  if (targetCountry.isEmpty() || vl.getCountry().toLowerCase().equals(targetCountry)) {
+                                      candidates.add(v);
+                                  }
+                              }
+                          }
+                          if (candidates.isEmpty()) {
+                              for (Voice v : voices) {
+                                  Locale vl = v.getLocale();
+                                  if (vl != null && vl.getLanguage().toLowerCase().equals(targetLang)) {
+                                      candidates.add(v);
+                                  }
+                              }
+                          }
+                          if (candidates.isEmpty()) return null;
+                          boolean wantFemale = "female".equalsIgnoreCase(preferredGender);
+                          Voice best = null;
+                          int bestScore = -999;
+                          for (Voice v : candidates) {
+                              String name = v.getName() == null ? "" : v.getName().toLowerCase();
+                              int score = 0;
+                              if (v.getQuality() >= Voice.QUALITY_HIGH) score += 20;
+                              else if (v.getQuality() >= Voice.QUALITY_NORMAL) score += 10;
+                              if (!v.isNetworkConnectionRequired()) score += 5; // works reliably offline too
+                              boolean looksMale = name.contains("male") && !name.contains("female")
+                                  || name.contains("hid") || name.contains("hie") || name.contains("-c-") || name.contains("-d-");
+                              boolean looksFemale = name.contains("female")
+                                  || name.contains("hia") || name.contains("hic") || name.contains("-a-") || name.contains("-b-");
+                              if (wantFemale && looksFemale) score += 30;
+                              if (!wantFemale && looksMale) score += 30;
+                              if (score > bestScore) {
+                                  bestScore = score;
+                                  best = v;
+                              }
+                          }
+                          return best;
+                      } catch (Exception e) {
+                          return null;
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public String startTtsGeneration(
+                      final String jobId,
+                      final String linesJson,
+                      final String langCode,
+                      final String preferredGender,
+                      final float speechRate,
+                      final float speechPitch
+                  ) {
+                      final String safeJobId = safeFilename(jobId == null ? "tts-job" : jobId).replaceAll("\\..*$", "");
+                      final AtomicBoolean cancelled = new AtomicBoolean(false);
+                      ttsCancelFlags.put(safeJobId, cancelled);
+
+                      try {
+                          JSONObject initial = new JSONObject();
+                          initial.put("done", false);
+                          initial.put("ok", true);
+                          initial.put("percent", 2);
+                          initial.put("statusText", "Voice engine starting...");
+                          updateTtsStatus(safeJobId, initial);
+                      } catch (Exception ignored) {
+                      }
+
+                      new Thread(new Runnable() {
+                          @Override
+                          public void run() {
+                              TextToSpeech tts = null;
+                              File outFile = new File(getCacheFolder(), safeJobId + ".wav");
+                              File tmpSeg = new File(getCacheFolder(), safeJobId + "_seg.wav");
+                              try {
+                                  JSONArray linesArr = new JSONArray(linesJson == null ? "[]" : linesJson);
+                                  final int totalLines = linesArr.length();
+                                  if (totalLines == 0) {
+                                      throw new Exception("Script lines are empty.");
+                                  }
+
+                                  final CountDownLatch initLatch = new CountDownLatch(1);
+                                  final AtomicInteger initStatus = new AtomicInteger(TextToSpeech.ERROR);
+                                  final TextToSpeech[] holder = new TextToSpeech[1];
+
+                                  activity.runOnUiThread(new Runnable() {
+                                      @Override
+                                      public void run() {
+                                          try {
+                                              holder[0] = new TextToSpeech(activity.getApplicationContext(), new TextToSpeech.OnInitListener() {
+                                                  @Override
+                                                  public void onInit(int status) {
+                                                      initStatus.set(status);
+                                                      initLatch.countDown();
+                                                  }
+                                              });
+                                          } catch (Exception e) {
+                                              initLatch.countDown();
+                                          }
+                                      }
+                                  });
+
+                                  if (!initLatch.await(12, TimeUnit.SECONDS) || holder[0] == null || initStatus.get() != TextToSpeech.SUCCESS) {
+                                      throw new Exception("Phone voice engine ready nahi hua. Google Speech Services check karein.");
+                                  }
+                                  tts = holder[0];
+
+                                  Locale locale = "en-IN".equalsIgnoreCase(langCode)
+                                      ? new Locale("en", "IN")
+                                      : "en-US".equalsIgnoreCase(langCode)
+                                          ? Locale.US
+                                          : new Locale("hi", "IN");
+                                  int langRes = tts.setLanguage(locale);
+                                  if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                                      if (!"en".equalsIgnoreCase(locale.getLanguage())) {
+                                          tts.setLanguage(new Locale("en", "IN"));
+                                      }
+                                  }
+
+                                  Voice bestVoice = pickBestTtsVoice(tts, locale, preferredGender);
+                                  if (bestVoice != null) {
+                                      try { tts.setVoice(bestVoice); } catch (Exception ignored) {}
+                                  }
+
+                                  float safeRate = Math.max(0.65f, Math.min(1.45f, speechRate));
+                                  float safePitch = Math.max(0.72f, Math.min(1.35f, speechPitch));
+                                  tts.setSpeechRate(safeRate);
+                                  tts.setPitch(safePitch);
+
+                                  if (outFile.exists()) outFile.delete();
+                                  FileOutputStream fos = new FileOutputStream(outFile);
+                                  int sampleRate = 22050;
+                                  int channels = 1;
+                                  int bitsPerSample = 16;
+                                  int byteRate = sampleRate * 2;
+                                  boolean headerWritten = false;
+                                  long totalPcmBytes = 0;
+                                  JSONArray timings = new JSONArray();
+                                  byte[] copyBuf = new byte[16384];
+
+                                  try {
+                                      for (int i = 0; i < totalLines; i++) {
+                                          if (cancelled.get()) {
+                                              throw new Exception("Generation cancelled.");
+                                          }
+                                          String lineText = linesArr.optString(i, "").trim();
+                                          if (lineText.isEmpty()) continue;
+
+                                          try {
+                                              JSONObject prog = new JSONObject();
+                                              prog.put("done", false);
+                                              prog.put("ok", true);
+                                              prog.put("percent", Math.min(96, 5 + (int) ((i * 90.0) / totalLines)));
+                                              prog.put("statusText", "Voice bana raha hoon (" + (i + 1) + "/" + totalLines + ")...");
+                                              updateTtsStatus(safeJobId, prog);
+                                          } catch (Exception ignored) {}
+
+                                          if (tmpSeg.exists()) tmpSeg.delete();
+                                          final String uttId = safeJobId + "_u_" + i;
+                                          final CountDownLatch lineLatch = new CountDownLatch(1);
+                                          final AtomicBoolean lineOk = new AtomicBoolean(false);
+
+                                          tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                                              @Override
+                                              public void onStart(String id) {}
+                                              @Override
+                                              public void onDone(String id) {
+                                                  if (uttId.equals(id)) {
+                                                      lineOk.set(true);
+                                                      lineLatch.countDown();
+                                                  }
+                                              }
+                                              @Override
+                                              public void onError(String id) {
+                                                  if (uttId.equals(id)) lineLatch.countDown();
+                                              }
+                                              @Override
+                                              public void onError(String id, int errorCode) {
+                                                  if (uttId.equals(id)) lineLatch.countDown();
+                                              }
+                                          });
+
+                                          int synthRes = tts.synthesizeToFile(lineText, null, tmpSeg, uttId);
+                                          if (synthRes != TextToSpeech.SUCCESS) {
+                                              continue;
+                                          }
+                                          lineLatch.await(35, TimeUnit.SECONDS);
+                                          if (!lineOk.get() || !tmpSeg.exists() || tmpSeg.length() <= 44) {
+                                              continue;
+                                          }
+
+                                          int[] info = parseWavFileInfo(tmpSeg);
+                                          if (info == null || info[4] <= 0) continue;
+
+                                          if (!headerWritten) {
+                                              sampleRate = info[0];
+                                              channels = info[1];
+                                              bitsPerSample = info[2];
+                                              byteRate = Math.max(1, sampleRate * channels * (bitsPerSample / 8));
+                                              fos.write(buildWavHeader(0, sampleRate, channels, bitsPerSample));
+                                              headerWritten = true;
+                                          }
+
+                                          double startSec = (double) totalPcmBytes / (double) byteRate;
+                                          FileInputStream fis = new FileInputStream(tmpSeg);
+                                          try {
+                                              long skipped = 0;
+                                              while (skipped < info[3]) {
+                                                  long s = fis.skip(info[3] - skipped);
+                                                  if (s <= 0) break;
+                                                  skipped += s;
+                                              }
+                                              int remaining = info[4];
+                                              while (remaining > 0) {
+                                                  int toRead = Math.min(copyBuf.length, remaining);
+                                                  int r = fis.read(copyBuf, 0, toRead);
+                                                  if (r <= 0) break;
+                                                  fos.write(copyBuf, 0, r);
+                                                  totalPcmBytes += r;
+                                                  remaining -= r;
+                                              }
+                                          } finally {
+                                              fis.close();
+                                          }
+
+                                          // Crisp 260ms natural breath pause between lines
+                                          if (i < totalLines - 1) {
+                                              int silenceBytes = (int) (byteRate * 0.26);
+                                              // Keep frame-aligned
+                                              int frameAlign = Math.max(1, channels * (bitsPerSample / 8));
+                                              silenceBytes = (silenceBytes / frameAlign) * frameAlign;
+                                              byte[] zeros = new byte[Math.min(silenceBytes, 16384)];
+                                              int remSil = silenceBytes;
+                                              while (remSil > 0) {
+                                                  int w = Math.min(zeros.length, remSil);
+                                                  fos.write(zeros, 0, w);
+                                                  totalPcmBytes += w;
+                                                  remSil -= w;
+                                              }
+                                          }
+
+                                          double endSec = (double) totalPcmBytes / (double) byteRate;
+                                          JSONObject t = new JSONObject();
+                                          t.put("index", i);
+                                          t.put("startSec", startSec);
+                                          t.put("endSec", endSec);
+                                          timings.put(t);
+                                      }
+                                      fos.flush();
+                                  } finally {
+                                      fos.close();
+                                  }
+
+                                  if (!headerWritten || totalPcmBytes == 0) {
+                                      throw new Exception("Voice audio nahi ban paya. Hindi voice pack Google Speech Services mein check karein.");
+                                  }
+
+                                  RandomAccessFile raf = new RandomAccessFile(outFile, "rw");
+                                  try {
+                                      raf.seek(0);
+                                      raf.write(buildWavHeader((int) totalPcmBytes, sampleRate, channels, bitsPerSample));
+                                  } finally {
+                                      raf.close();
+                                  }
+
+                                  double totalDur = (double) totalPcmBytes / (double) byteRate;
+                                  JSONObject doneObj = new JSONObject();
+                                  doneObj.put("done", true);
+                                  doneObj.put("ok", true);
+                                  doneObj.put("percent", 100);
+                                  doneObj.put("filename", outFile.getName());
+                                  doneObj.put("totalBytes", outFile.length());
+                                  doneObj.put("totalDuration", totalDur);
+                                  doneObj.put("sampleRate", sampleRate);
+                                  doneObj.put("timings", timings);
+                                  doneObj.put("statusText", "Voiceover ready!");
+                                  updateTtsStatus(safeJobId, doneObj);
+                              } catch (Exception e) {
+                                  if (outFile.exists()) outFile.delete();
+                                  try {
+                                      JSONObject errObj = new JSONObject();
+                                      errObj.put("done", true);
+                                      errObj.put("ok", false);
+                                      errObj.put("error", e.getMessage() != null ? e.getMessage() : "Voice generation failed.");
+                                      updateTtsStatus(safeJobId, errObj);
+                                  } catch (Exception ignored) {}
+                              } finally {
+                                  if (tmpSeg.exists()) tmpSeg.delete();
+                                  if (tts != null) {
+                                      try {
+                                          tts.stop();
+                                          tts.shutdown();
+                                      } catch (Exception ignored) {}
+                                  }
+                                  ttsCancelFlags.remove(safeJobId);
+                              }
+                          }
+                      }).start();
+
+                      return jsonResult(true, safeJobId, null, null);
+                  }
+
+                  @JavascriptInterface
+                  public String getTtsJobStatus(String jobId) {
+                      String safeJobId = safeFilename(jobId == null ? "" : jobId).replaceAll("\\..*$", "");
+                      JSONObject st = ttsJobs.get(safeJobId);
+                      if (st == null) return "{\"done\":true,\"ok\":false,\"error\":\"Job not found.\"}";
+                      return st.toString();
+                  }
+
+                  @JavascriptInterface
+                  public void cancelTtsJob(String jobId) {
+                      String safeJobId = safeFilename(jobId == null ? "" : jobId).replaceAll("\\..*$", "");
+                      AtomicBoolean flag = ttsCancelFlags.get(safeJobId);
+                      if (flag != null) flag.set(true);
+                  }
+
+                  @JavascriptInterface
+                  public String readCacheAudioChunk(String filename, int offsetBytes, int lengthBytes) {
+                      try {
+                          File f = new File(getCacheFolder(), safeFilename(filename));
+                          if (!f.exists() || offsetBytes < 0 || offsetBytes >= f.length()) return "";
+                          int toRead = (int) Math.min(Math.max(1, lengthBytes), f.length() - offsetBytes);
+                          RandomAccessFile raf = new RandomAccessFile(f, "r");
+                          try {
+                              raf.seek(offsetBytes);
+                              byte[] buf = new byte[toRead];
+                              int read = raf.read(buf);
+                              if (read <= 0) return "";
+                              if (read < toRead) {
+                                  byte[] trimmed = new byte[read];
+                                  System.arraycopy(buf, 0, trimmed, 0, read);
+                                  return Base64.encodeToString(trimmed, Base64.NO_WRAP);
+                              }
+                              return Base64.encodeToString(buf, Base64.NO_WRAP);
+                          } finally {
+                              raf.close();
+                          }
+                      } catch (Exception e) {
+                          return "";
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public String saveAudioToMusic(String filename, String displayTitle) {
+                      String safeName = safeFilename(displayTitle == null ? filename : displayTitle);
+                      if (!safeName.toLowerCase().endsWith(".wav")) safeName = safeName + ".wav";
+                      File src = new File(getCacheFolder(), safeFilename(filename));
+                      if (!src.exists() || src.length() == 0) {
+                          return jsonResult(false, null, null, "Generated audio file not found.");
+                      }
+                      try {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                              ContentResolver resolver = activity.getContentResolver();
+                              ContentValues values = new ContentValues();
+                              values.put(MediaStore.Audio.Media.DISPLAY_NAME, safeName);
+                              values.put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav");
+                              values.put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/NewsCast-Studio");
+                              values.put(MediaStore.Audio.Media.IS_PENDING, 1);
+                              Uri uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values);
+                              if (uri == null) return jsonResult(false, null, null, "Could not create audio in Music folder.");
+                              InputStream in = new FileInputStream(src);
+                              OutputStream out = resolver.openOutputStream(uri);
+                              if (out == null) {
+                                  in.close();
+                                  resolver.delete(uri, null, null);
+                                  return jsonResult(false, null, null, "Could not open Music stream.");
+                              }
+                              byte[] buf = new byte[32768];
+                              int r;
+                              try {
+                                  while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
+                                  out.flush();
+                              } finally {
+                                  in.close();
+                                  out.close();
+                              }
+                              ContentValues done = new ContentValues();
+                              done.put(MediaStore.Audio.Media.IS_PENDING, 0);
+                              resolver.update(uri, done, null, null);
+                              return jsonResult(true, uri.toString(), "Music/NewsCast-Studio/" + safeName, null);
+                          } else {
+                              File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "NewsCast-Studio");
+                              if (!dir.exists()) dir.mkdirs();
+                              File dest = new File(dir, safeName);
+                              InputStream in = new FileInputStream(src);
+                              OutputStream out = new FileOutputStream(dest);
+                              byte[] buf = new byte[32768];
+                              int r;
+                              try {
+                                  while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
+                                  out.flush();
+                              } finally {
+                                  in.close();
+                                  out.close();
+                              }
+                              MediaScannerConnection.scanFile(activity, new String[] { dest.getAbsolutePath() }, new String[] { "audio/wav" }, null);
+                              return jsonResult(true, Uri.fromFile(dest).toString(), "Music/NewsCast-Studio/" + safeName, null);
+                          }
+                      } catch (Exception e) {
+                          return jsonResult(false, null, null, e.getMessage());
+                      }
+                  }
               }
           }
           JAVA_EOF
@@ -1023,13 +1539,24 @@ jobs:
                   <package android:name="com.google.android.youtube" />
                   <package android:name="com.instagram.android" />
                   <package android:name="com.facebook.katana" />
+                  <intent>
+                      <action android:name="android.intent.action.TTS_SERVICE" />
+                  </intent>
               </queries>
           """
               text = text.replace("</manifest>", queries + "</manifest>", 1)
               manifest_path.write_text(text, encoding="utf-8")
-              print("Added social app <queries> to AndroidManifest.xml.")
+              print("Added social app + TTS <queries> to AndroidManifest.xml.")
+          elif "TTS_SERVICE" not in text:
+              tts_intent = """        <intent>
+                      <action android:name="android.intent.action.TTS_SERVICE" />
+                  </intent>
+              </queries>"""
+              text = text.replace("</queries>", tts_intent, 1)
+              manifest_path.write_text(text, encoding="utf-8")
+              print("Added TTS_SERVICE <queries> to AndroidManifest.xml.")
           else:
-              print("AndroidManifest.xml already contains social app <queries>.")
+              print("AndroidManifest.xml already contains social app + TTS <queries>.")
           PY_EOF
 
       - name: Build Debug APK

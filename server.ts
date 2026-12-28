@@ -787,6 +787,127 @@ async function createApp() {
     }
   });
 
+  // Text-to-Audio (TTS) Broadcast Voiceover API powered by gemini-3.8-flash-lite-tts (v1beta audioAi)
+  // Generates crisp 24kHz mono 16-bit WAV audio chunks that the client stitches into 8–10+ minute voiceovers.
+  const ALLOWED_TTS_VOICES = new Set(['Charon', 'Kore', 'Fenrir', 'Puck', 'Zephyr']);
+  const ALLOWED_TTS_LANGS = new Set(['hi-IN', 'en-IN', 'en-US']);
+
+  app.post('/api/audio/tts', async (req, res) => {
+    try {
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'Server API key is not configured. Please check Settings > Secrets.',
+        });
+        return;
+      }
+
+      const body = req.body as {
+        text?: unknown;
+        voice?: unknown;
+        language?: unknown;
+        style?: unknown;
+      };
+
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text) {
+        res.status(400).json({ error: 'Script text is empty.' });
+        return;
+      }
+      if (text.length > 3500) {
+        res.status(400).json({ error: 'Text chunk is too long (max 3500 chars).' });
+        return;
+      }
+
+      const rawVoice = typeof body.voice === 'string' ? body.voice.trim() : 'Charon';
+      const voice = ALLOWED_TTS_VOICES.has(rawVoice) ? rawVoice : 'Charon';
+
+      const rawLang = typeof body.language === 'string' ? body.language.trim() : 'hi-IN';
+      const language = ALLOWED_TTS_LANGS.has(rawLang) ? rawLang : 'hi-IN';
+
+      const style =
+        typeof body.style === 'string' && body.style.trim()
+          ? body.style.trim().slice(0, 160)
+          : 'Clear, engaging broadcast news anchor with natural pacing';
+
+      let lastErr: unknown = null;
+      let audioBase64 = '';
+      let mimeType = 'audio/wav';
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const interaction = await audioAi.interactions.create({
+            model: 'gemini-3.8-flash-lite-tts',
+            input: [
+              {
+                type: 'text',
+                text,
+                annotations: [
+                  {
+                    type: 'speech_metadata',
+                    style,
+                  },
+                ],
+              },
+            ],
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: [
+                {
+                  language,
+                  voice,
+                },
+              ],
+            },
+            store: false,
+          });
+          const outAudio = interaction.output_audio;
+          if (!outAudio?.data) {
+            throw new Error('No audio returned by voice engine.');
+          }
+          audioBase64 = outAudio.data;
+          mimeType = outAudio.mime_type || 'audio/wav';
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          const isRetryable = /429|500|502|503|504|temporar|overloaded/i.test(msg);
+          if (attempt < 2 && isRetryable) {
+            await sleep(attempt === 0 ? 1800 : 3500);
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (lastErr || !audioBase64) {
+        const msg = lastErr instanceof Error ? lastErr.message : 'Voice generation failed.';
+        const status = /429|RESOURCE_EXHAUSTED/i.test(msg)
+          ? 429
+          : /403|PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)
+            ? 403
+            : 502;
+        res.status(status).json({
+          error:
+            status === 429
+              ? 'Voice rate limit hit — thoda ruk kar dobara try karein (ya APK ke andar unlimited free voice use karein).'
+              : status === 403
+                ? 'API key permission issue. Please check Settings > Secrets.'
+                : `Voice generation error: ${msg}`,
+        });
+        return;
+      }
+
+      res.json({
+        audioBase64,
+        mimeType,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unexpected TTS error.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
   app.post('/api/audio/transcribe-hindi', async (req, res) => {
     try {
       if (!process.env.GEMINI_API_KEY) {

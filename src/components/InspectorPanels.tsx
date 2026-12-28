@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Search,
   Shuffle,
+  Sparkles,
   Target,
   Trash2,
   Upload,
@@ -85,6 +86,7 @@ interface InspectorPanelsProps {
   onRemoveSlideImage: (index: number) => void;
   onAddImageSlides: (files: FileList) => void;
   onOpenImageSearch: (targetSlideIndex: number | null) => void;
+  onOpenVoiceover: () => void;
 }
 
 const DURATION_PRESETS = [
@@ -182,6 +184,7 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
   onRemoveSlideImage,
   onAddImageSlides,
   onOpenImageSearch,
+  onOpenVoiceover,
 }) => {
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const multiImageInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -241,24 +244,34 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
           />
 
           {!audioTrack ? (
-            <button
-              type="button"
-              disabled={audioAnalyzing}
-              onClick={() => fileInputRef.current?.click()}
-              className="flex w-full items-center justify-center gap-2 rounded-md border border-dashed border-slate-600 bg-[#0B0E14]/80 px-3 py-3 text-xs font-medium text-slate-200 hover:border-[#E11D48] hover:text-white transition-colors disabled:opacity-60"
-            >
-              {audioAnalyzing ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin text-[#E11D48]" />
-                  <span>Analyzing audio rhythm & pauses…</span>
-                </>
-              ) : (
-                <>
-                  <Upload className="h-4 w-4 text-[#E11D48]" />
-                  <span>Upload Audio (MP3 / WAV / M4A)</span>
-                </>
-              )}
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={audioAnalyzing}
+                onClick={() => fileInputRef.current?.click()}
+                className="flex w-full items-center justify-center gap-2 rounded-md border border-dashed border-slate-600 bg-[#0B0E14]/80 px-3 py-3 text-xs font-medium text-slate-200 hover:border-[#E11D48] hover:text-white transition-colors disabled:opacity-60"
+              >
+                {audioAnalyzing ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin text-[#E11D48]" />
+                    <span>Analyzing audio rhythm & pauses…</span>
+                  </>
+                ) : (
+                  <>
+                    <Upload className="h-4 w-4 text-[#E11D48]" />
+                    <span>Upload Audio (MP3 / WAV / M4A)</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenVoiceover}
+                className="flex w-full items-center justify-center gap-2 rounded-md border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-3 py-2.5 text-xs font-semibold text-[#FDE68A] hover:bg-[#F59E0B]/25 transition-colors"
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+                <span>Script se Free Audio Banayein (8–10 min)</span>
+              </button>
+            </div>
           ) : (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2 rounded-md bg-[#0B0E14] px-2.5 py-2 border border-slate-800">
@@ -326,6 +339,16 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
                     <span>Audio se Hindi Text Banayein</span>
                   </>
                 )}
+              </button>
+
+              <button
+                type="button"
+                disabled={transcribing || aligning}
+                onClick={onOpenVoiceover}
+                className="flex w-full items-center justify-center gap-2 rounded-md border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-3 py-2 text-xs font-semibold text-[#FDE68A] hover:bg-[#F59E0B]/25 disabled:opacity-60 transition-colors"
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+                <span>Naya Free Audio Banayein (Text-to-Audio)</span>
               </button>
 
               {(alignStatus || transcribeStatus) && !transcribing && !aligning && (
