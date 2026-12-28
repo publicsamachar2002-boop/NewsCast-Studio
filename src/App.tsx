@@ -36,6 +36,7 @@ import { AppShareModal } from './components/AppShareModal';
 import { ImageSearchModal } from './components/ImageSearchModal';
 import { VoiceoverModal } from './components/VoiceoverModal';
 import { GeneratedVoiceoverResult } from './engine/ttsGenerator';
+import { applyAlternatingAutoImages } from './engine/autoImageMatcher';
 
 const STORAGE_KEY = 'newscast-studio-project-v1';
 
@@ -92,6 +93,9 @@ export default function App() {
   const [transcribeStatus, setTranscribeStatus] = useState('');
   const [aligning, setAligning] = useState(false);
   const [alignStatus, setAlignStatus] = useState('');
+  const [autoImaging, setAutoImaging] = useState(false);
+  const [autoImageStatus, setAutoImageStatus] = useState('');
+  const [autoImageError, setAutoImageError] = useState('');
   const [slideImages, setSlideImages] = useState<Record<string, LoadedSlideImage>>({});
 
   const audioRef = useRef<BroadcastAudioEngine | null>(null);
@@ -815,9 +819,47 @@ export default function App() {
     [loadImageAsset, slides.length, activeSlideIndex, ensureCustomSlides, handleJumpToSlide],
   );
 
+  const handleAutoMatchImages = useCallback(async () => {
+    if (autoImaging || slides.length < 2) return;
+    setIsPlaying(false);
+    setAutoImageError('');
+    setAutoImaging(true);
+    setAutoImageStatus('Script padh kar matching photos dhoondh raha hoon…');
+    try {
+      const res = await applyAlternatingAutoImages({
+        slides,
+        onProgress: (p) => setAutoImageStatus(p.statusText),
+      });
+      setSlideImages((prev) => ({ ...prev, ...res.newImages }));
+      setProject((prev) => ({
+        ...prev,
+        customSlides: res.updatedSlides,
+      }));
+      if (res.attachedCount === 0) {
+        setAutoImageStatus('');
+        setAutoImageError('Matching photos nahi mil saki — internet check karein ya Search button use karein.');
+      } else {
+        setAutoImageStatus(
+          `${res.attachedCount} auto photos lag gayi! Video ab 1 Text → 1 Photo chalega.`,
+        );
+        lastSlideIdxRef.current = -1;
+        setCurrentTime(0);
+      }
+    } catch (err) {
+      setAutoImageStatus('');
+      setAutoImageError(
+        err instanceof Error ? err.message : 'Auto photos load nahi ho saki.',
+      );
+    } finally {
+      setAutoImaging(false);
+    }
+  }, [autoImaging, slides]);
+
   const handleResetSlidesToScript = useCallback(() => {
     handleUpdateProject({ customSlides: null });
     setCurrentTime(0);
+    setAutoImageStatus('');
+    setAutoImageError('');
     lastSlideIdxRef.current = -1;
   }, [handleUpdateProject]);
 
@@ -974,6 +1016,10 @@ export default function App() {
               setImageSearchOpen(true);
             }}
             onOpenVoiceover={() => setVoiceoverOpen(true)}
+            onAutoMatchImages={() => void handleAutoMatchImages()}
+            autoImaging={autoImaging}
+            autoImageStatus={autoImageStatus}
+            autoImageError={autoImageError}
           />
         </aside>
 

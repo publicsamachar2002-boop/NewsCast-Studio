@@ -67,6 +67,8 @@ export const TTS_VOICE_PRESETS: TtsVoicePreset[] = [
   },
 ];
 
+export type TtsEngineMode = 'free-unlimited' | 'studio-hd';
+
 export interface TtsProgress {
   percent: number;
   statusText: string;
@@ -76,7 +78,7 @@ export interface GeneratedVoiceoverResult {
   file: File;
   durationSec: number;
   slides: Slide[];
-  engine: 'android-native' | 'gemini-studio';
+  engine: 'android-native' | 'free-web' | 'gemini-studio';
   nativeCacheFilename?: string;
 }
 
@@ -120,12 +122,35 @@ export function isOfflineOldApkForTts(): boolean {
   return isCap && !hasOverride;
 }
 
-function getTtsEndpoint(): string {
+function getApiBase(): string {
   const override = (import.meta.env?.VITE_TRANSCRIBE_API_URL as string | undefined)?.trim();
-  if (override) {
-    return `${override.replace(/\/$/, '')}/api/audio/tts`;
+  return override ? override.replace(/\/$/, '') : '';
+}
+
+function getTtsEndpoint(): string {
+  return `${getApiBase()}/api/audio/tts`;
+}
+
+function getFreeTtsEndpoint(): string {
+  return `${getApiBase()}/api/audio/tts-free`;
+}
+
+async function measureMp3DurationSec(bytes: Uint8Array): Promise<number> {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) throw new Error('no ctx');
+    const ctx = new AudioCtx();
+    try {
+      const copy = bytes.slice().buffer;
+      const decoded = await ctx.decodeAudioData(copy);
+      return Math.max(0.2, decoded.duration);
+    } finally {
+      await ctx.close().catch(() => {});
+    }
+  } catch {
+    // Google translate_tts MP3 averages ~64 kbps (~8000 bytes/sec)
+    return Math.max(0.5, bytes.byteLength / 8000);
   }
-  return '/api/audio/tts';
 }
 
 export function detectScriptLanguage(text: string): TtsLanguageCode {
@@ -319,10 +344,20 @@ export async function generateVoiceoverFromScript(params: {
   language: TtsLanguageCode;
   speedMultiplier: number;
   animationMode: AnimationMode;
+  engineMode?: TtsEngineMode;
   onProgress?: (p: TtsProgress) => void;
   signal?: AbortSignal;
 }): Promise<GeneratedVoiceoverResult> {
-  const { script, voicePreset, language, speedMultiplier, animationMode, onProgress, signal } = params;
+  const {
+    script,
+    voicePreset,
+    language,
+    speedMultiplier,
+    animationMode,
+    engineMode = 'free-unlimited',
+    onProgress,
+    signal,
+  } = params;
   const lines = splitExactScriptLines(script);
   if (lines.length === 0) {
     throw new Error('Pehle apni script likhein ya paste karein.');
@@ -426,12 +461,114 @@ export async function generateVoiceoverFromScript(params: {
     );
   }
 
-  // 3) Live Web App / PWA: Studio HD AI Voice (`POST /api/audio/tts`)
+  // 3) Live Web App / PWA
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    throw new Error('Internet connection required to generate studio voice audio.');
+    throw new Error('Internet connection required to generate voice audio.');
   }
 
-  // Group script lines into ~115-word chunks (roughly ~50-60s of speech per chunk -> smooth 8–10+ min generation!)
+  // 3A) Free Unlimited Hindi/English Voice (zero 429 limits, supports 8–15+ min smoothly!)
+  if (engineMode === 'free-unlimited') {
+    const groups: Array<{ lineIndices: number[]; text: string }> = [];
+    let curIndices: number[] = [];
+    let curChars = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (curIndices.length > 0 && curChars + line.length > 1500) {
+        groups.push({
+          lineIndices: curIndices,
+          text: curIndices.map((idx) => lines[idx]).join(' '),
+        });
+        curIndices = [];
+        curChars = 0;
+      }
+      curIndices.push(i);
+      curChars += line.length + 1;
+    }
+    if (curIndices.length > 0) {
+      groups.push({
+        lineIndices: curIndices,
+        text: curIndices.map((idx) => lines[idx]).join(' '),
+      });
+    }
+
+    const endpoint = getFreeTtsEndpoint();
+    const mp3Parts: BlobPart[] = [];
+    let totalDurationSec = 0;
+    const lineTimings: Array<{ index: number; startSec: number; endSec: number }> = [];
+
+    for (let g = 0; g < groups.length; g++) {
+      if (signal?.aborted) throw new Error('Voice generation cancel ho gaya.');
+      const grp = groups[g];
+
+      onProgress?.({
+        percent: Math.round((g / groups.length) * 94) + 3,
+        statusText:
+          groups.length > 1
+            ? `Free voice ban rahi hai (${g + 1}/${groups.length})…`
+            : 'Free unlimited voice ban rahi hai…',
+      });
+
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          text: grp.text,
+          language,
+        }),
+      });
+
+      if (!resp.ok) {
+        let msg = `Free voice generation failed (${resp.status}).`;
+        try {
+          const err = (await resp.json()) as { error?: string };
+          if (err?.error) msg = err.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+
+      const data = (await resp.json()) as { audioBase64?: string };
+      if (!data.audioBase64) {
+        throw new Error('Server did not return free audio data.');
+      }
+
+      const mp3Bytes = base64ToUint8(data.audioBase64);
+      const chunkDur = await measureMp3DurationSec(mp3Bytes);
+      mp3Parts.push(mp3Bytes as BlobPart);
+
+      const grpTotalChars = Math.max(
+        1,
+        grp.lineIndices.reduce((s, idx) => s + lines[idx].length, 0),
+      );
+      let cursorSec = totalDurationSec;
+      for (const idx of grp.lineIndices) {
+        const share = (lines[idx].length / grpTotalChars) * chunkDur;
+        lineTimings.push({
+          index: idx,
+          startSec: cursorSec,
+          endSec: cursorSec + share,
+        });
+        cursorSec += share;
+      }
+      totalDurationSec += chunkDur;
+    }
+
+    const mp3Name = `newscast-voice-${stamp}.mp3`;
+    const file = new File(mp3Parts, mp3Name, { type: 'audio/mpeg' });
+    const slides = buildSyncedSlidesFromLines(lines, lineTimings, totalDurationSec, animationMode);
+
+    onProgress?.({ percent: 100, statusText: 'Free voiceover ready!' });
+    return {
+      file,
+      durationSec: totalDurationSec,
+      slides,
+      engine: 'free-web',
+    };
+  }
+
+  // 3B) Studio HD AI Voice (`POST /api/audio/tts`) — larger chunks to reduce RPM usage
   const groups: Array<{ lineIndices: number[]; text: string }> = [];
   let curIndices: number[] = [];
   let curWords = 0;
@@ -439,7 +576,7 @@ export async function generateVoiceoverFromScript(params: {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const w = countWords(line);
-    if (curIndices.length > 0 && (curWords + w > 115 || curChars + line.length > 1300)) {
+    if (curIndices.length > 0 && (curWords + w > 250 || curChars + line.length > 2400)) {
       groups.push({
         lineIndices: curIndices,
         text: curIndices.map((idx) => lines[idx]).join(' '),
@@ -531,7 +668,6 @@ export async function generateVoiceoverFromScript(params: {
     totalPcmBytes += parsed.pcm.length;
     const chunkSpeechDur = parsed.pcm.length / byteRate;
 
-    // Distribute exact chunk duration across its lines by character length
     const grpTotalChars = Math.max(
       1,
       grp.lineIndices.reduce((s, idx) => s + lines[idx].length, 0),
@@ -547,13 +683,13 @@ export async function generateVoiceoverFromScript(params: {
       cursorSec += share;
     }
 
-    // Add 260ms natural breath pause between chunks
+    // Add 260ms natural breath pause + gentle RPM cooldown between Studio HD chunks
     if (g < groups.length - 1) {
       const frameAlign = Math.max(1, channels * (bitsPerSample / 8));
       const silBytes = Math.floor((byteRate * 0.26) / frameAlign) * frameAlign;
       pcmChunks.push(new Uint8Array(silBytes));
       totalPcmBytes += silBytes;
-      await sleep(650, signal);
+      await sleep(3200, signal);
     }
   }
 

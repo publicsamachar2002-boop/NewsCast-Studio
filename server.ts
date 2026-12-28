@@ -890,7 +890,7 @@ async function createApp() {
         res.status(status).json({
           error:
             status === 429
-              ? 'Voice rate limit hit — thoda ruk kar dobara try karein (ya APK ke andar unlimited free voice use karein).'
+              ? 'Studio HD Voice ki free limit abhi khatam ho chuki hai. Unlimited free audio ke liye "Free Unlimited" mode chunein (ya Settings > Secrets mein billing-enabled key lagayein).'
               : status === 403
                 ? 'API key permission issue. Please check Settings > Secrets.'
                 : `Voice generation error: ${msg}`,
@@ -905,6 +905,130 @@ async function createApp() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unexpected TTS error.';
       res.status(500).json({ error: msg });
+    }
+  });
+
+  // Free Unlimited Hindi/English Voiceover endpoint (chunks <=175 chars -> stitched MP3)
+  // Zero API key quota / 429 limits so 8–10+ minute scripts always generate reliably on the web app.
+  function splitTextForFreeTts(rawText: string, maxChars = 175): string[] {
+    const cleaned = rawText.replace(/\s+/g, ' ').trim();
+    if (!cleaned) return [];
+    const pieces = cleaned
+      .split(/(?<=[।.!?;,\n])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const out: string[] = [];
+    for (const piece of pieces) {
+      if (piece.length <= maxChars) {
+        out.push(piece);
+      } else {
+        const words = piece.split(/\s+/);
+        let buf = '';
+        for (const w of words) {
+          if (!buf) {
+            buf = w.slice(0, maxChars);
+          } else if (buf.length + 1 + w.length <= maxChars) {
+            buf = `${buf} ${w}`;
+          } else {
+            out.push(buf);
+            buf = w.slice(0, maxChars);
+          }
+        }
+        if (buf) out.push(buf);
+      }
+    }
+    return out;
+  }
+
+  function stripId3Header(buf: Buffer): Buffer {
+    if (buf.length > 10 && buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) {
+      const size =
+        ((buf[6] & 0x7f) << 21) |
+        ((buf[7] & 0x7f) << 14) |
+        ((buf[8] & 0x7f) << 7) |
+        (buf[9] & 0x7f);
+      const offset = 10 + size;
+      if (offset < buf.length) return buf.subarray(offset);
+    }
+    return buf;
+  }
+
+  app.post('/api/audio/tts-free', async (req, res) => {
+    try {
+      const body = req.body as {
+        text?: unknown;
+        language?: unknown;
+      };
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text) {
+        res.status(400).json({ error: 'Script text is empty.' });
+        return;
+      }
+      if (text.length > 3500) {
+        res.status(400).json({ error: 'Text chunk is too long (max 3500 chars).' });
+        return;
+      }
+
+      const rawLang = typeof body.language === 'string' ? body.language.trim() : 'hi-IN';
+      const tl = rawLang === 'en-US' ? 'en' : rawLang === 'en-IN' ? 'en-IN' : 'hi';
+
+      const parts = splitTextForFreeTts(text, 175);
+      if (parts.length === 0) {
+        res.status(400).json({ error: 'No readable text found.' });
+        return;
+      }
+
+      const mp3Buffers: Buffer[] = [];
+      for (let i = 0; i < parts.length; i++) {
+        const segment = parts[i];
+        const url =
+          `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob` +
+          `&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(segment)}`;
+
+        let lastErr: unknown = null;
+        let segBuf: Buffer | null = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const upstream = await fetch(url, {
+              headers: {
+                'User-Agent': BROWSER_UA,
+                Accept: 'audio/mpeg,*/*;q=0.8',
+              },
+              signal: AbortSignal.timeout(12000),
+            });
+            if (!upstream.ok) {
+              throw new Error(`Free voice returned HTTP ${upstream.status}`);
+            }
+            const ab = await upstream.arrayBuffer();
+            if (ab.byteLength < 100) {
+              throw new Error('Empty audio chunk returned.');
+            }
+            segBuf = stripId3Header(Buffer.from(ab));
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            await sleep(400);
+          }
+        }
+        if (lastErr || !segBuf) {
+          throw lastErr instanceof Error ? lastErr : new Error('Free voice fetch failed.');
+        }
+        mp3Buffers.push(segBuf);
+        if (i < parts.length - 1) {
+          await sleep(100);
+        }
+      }
+
+      const merged = Buffer.concat(mp3Buffers);
+      res.json({
+        audioBase64: merged.toString('base64'),
+        mimeType: 'audio/mpeg',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Free voice generation failed.';
+      res.status(502).json({ error: msg });
     }
   });
 

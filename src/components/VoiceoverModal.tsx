@@ -14,6 +14,7 @@ import { formatTimecode } from '../engine/parser';
 import {
   GeneratedVoiceoverResult,
   TTS_VOICE_PRESETS,
+  TtsEngineMode,
   TtsLanguageCode,
   countWords,
   detectScriptLanguage,
@@ -46,6 +47,7 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
   onClose,
 }) => {
   const [scriptText, setScriptText] = useState(initialScript);
+  const [engineMode, setEngineMode] = useState<TtsEngineMode>('free-unlimited');
   const [voiceId, setVoiceId] = useState(TTS_VOICE_PRESETS[0].id);
   const [language, setLanguage] = useState<TtsLanguageCode>(() =>
     detectScriptLanguage(initialScript),
@@ -92,8 +94,10 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
     }
   };
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (overrideMode?: TtsEngineMode) => {
     if (generating) return;
+    const chosenMode = overrideMode ?? engineMode;
+    if (overrideMode) setEngineMode(overrideMode);
     setErrorMsg('');
     setSaveNotice('');
     if (wordCount === 0) {
@@ -117,6 +121,7 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
         language,
         speedMultiplier: speed,
         animationMode,
+        engineMode: chosenMode,
         signal: ctrl.signal,
         onProgress: (p) => {
           setPercent(p.percent);
@@ -202,8 +207,8 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
                 {isNative
-                  ? 'Unlimited free phone voice (8–15+ min, offline ready)'
-                  : 'HD studio voice — 8–10+ min script ko seedha audio banayein'}
+                  ? 'Free Unlimited Phone Voice Active (8–15+ min, offline ready)'
+                  : 'Studio HD AI Voice Active (8–10+ min broadcast quality)'}
               </p>
             </div>
           </div>
@@ -219,6 +224,53 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
 
         {/* Scrollable Content */}
         <div className="studio-scroll flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
+          {/* Voice Engine Selector on Web / Info badge on APK */}
+          {isNative ? (
+            <div className="rounded-md border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-200 leading-snug">
+              APK mein unlimited free offline phone voice active hai (8–15+ min, zero limit).
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#0B0E14] p-1 border border-slate-800">
+                <button
+                  type="button"
+                  disabled={generating}
+                  onClick={() => {
+                    setEngineMode('free-unlimited');
+                    setErrorMsg('');
+                  }}
+                  className={`rounded-md py-1.5 text-[11px] font-semibold transition-colors ${
+                    engineMode === 'free-unlimited'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Free Unlimited (No Limit)
+                </button>
+                <button
+                  type="button"
+                  disabled={generating}
+                  onClick={() => {
+                    setEngineMode('studio-hd');
+                    setErrorMsg('');
+                  }}
+                  className={`rounded-md py-1.5 text-[11px] font-semibold transition-colors ${
+                    engineMode === 'studio-hd'
+                      ? 'bg-[#E11D48] text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Studio HD AI Voice
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-400 leading-snug">
+                {engineMode === 'free-unlimited'
+                  ? 'Free Unlimited: 8–15+ minute Hindi/English audio bina kisi rate limit ke turant banega (MP3).'
+                  : 'Studio HD AI Voice: 5 anchor voices — agar rate limit aaye to upar Free Unlimited mode chunein.'}
+              </p>
+            </div>
+          )}
+
           {/* Script Box */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
@@ -280,32 +332,34 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
           </div>
 
           {/* Voice Preset Picker */}
-          <div>
-            <div className="text-[11px] font-medium text-slate-400 mb-1.5">
-              Voice Style chunein
+          {(isNative || engineMode === 'studio-hd') && (
+            <div>
+              <div className="text-[11px] font-medium text-slate-400 mb-1.5">
+                Voice Style chunein
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {TTS_VOICE_PRESETS.map((v) => {
+                  const active = v.id === voiceId;
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      disabled={generating}
+                      onClick={() => setVoiceId(v.id)}
+                      className={`rounded-md border px-3 py-2 text-left transition-colors ${
+                        active
+                          ? 'border-[#E11D48] bg-[#E11D48]/15'
+                          : 'border-slate-800 bg-[#171E2E] hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-white">{v.label}</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">{v.subtitle}</div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-              {TTS_VOICE_PRESETS.map((v) => {
-                const active = v.id === voiceId;
-                return (
-                  <button
-                    key={v.id}
-                    type="button"
-                    disabled={generating}
-                    onClick={() => setVoiceId(v.id)}
-                    className={`rounded-md border px-3 py-2 text-left transition-colors ${
-                      active
-                        ? 'border-[#E11D48] bg-[#E11D48]/15'
-                        : 'border-slate-800 bg-[#171E2E] hover:border-slate-600'
-                    }`}
-                  >
-                    <div className="text-xs font-semibold text-white">{v.label}</div>
-                    <div className="text-[10px] text-slate-400 mt-0.5">{v.subtitle}</div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          )}
 
           {/* Progress bar */}
           {generating && (
@@ -330,8 +384,18 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
 
           {/* Error banner */}
           {errorMsg && (
-            <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-              {errorMsg}
+            <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200 space-y-2">
+              <p>{errorMsg}</p>
+              {!isNative && engineMode === 'studio-hd' && (
+                <button
+                  type="button"
+                  onClick={() => void handleGenerate('free-unlimited')}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 transition-colors"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  Abhi Free Unlimited Voice se Banayein
+                </button>
+              )}
             </div>
           )}
 
@@ -362,7 +426,7 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
                   className="flex items-center justify-center gap-1.5 rounded-md border border-slate-600 bg-[#0B0E14] px-3 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  Save WAV
+                  {result.file.name.endsWith('.mp3') ? 'Save MP3' : 'Save WAV'}
                 </button>
               </div>
               {saveNotice && (
