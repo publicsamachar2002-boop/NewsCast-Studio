@@ -787,9 +787,19 @@ async function createApp() {
     }
   });
 
-  // Text-to-Audio (TTS) Broadcast Voiceover API powered by gemini-3.8-flash-lite-tts (v1beta audioAi)
-  // Generates crisp 24kHz mono 16-bit WAV audio chunks that the client stitches into 8–10+ minute voiceovers.
-  const ALLOWED_TTS_VOICES = new Set(['Charon', 'Kore', 'Fenrir', 'Puck', 'Zephyr']);
+  // Text-to-Audio (TTS) Broadcast Voiceover API powered by Gemini 3.8 TTS (v1beta audioAi)
+  // Supports flagship 'hd' (gemini-3.8-flash-tts) and high-efficiency 'fast' (gemini-3.8-flash-lite-tts)
+  // with automatic cross-model fallback and crisp 24kHz mono 16-bit WAV output.
+  const ALLOWED_TTS_VOICES = new Set([
+    'Charon',
+    'Kore',
+    'Fenrir',
+    'Puck',
+    'Orus',
+    'Aoede',
+    'Leda',
+    'Zephyr',
+  ]);
   const ALLOWED_TTS_LANGS = new Set(['hi-IN', 'en-IN', 'en-US']);
 
   app.post('/api/audio/tts', async (req, res) => {
@@ -806,6 +816,7 @@ async function createApp() {
         voice?: unknown;
         language?: unknown;
         style?: unknown;
+        quality?: unknown;
       };
 
       const text = typeof body.text === 'string' ? body.text.trim() : '';
@@ -813,8 +824,8 @@ async function createApp() {
         res.status(400).json({ error: 'Script text is empty.' });
         return;
       }
-      if (text.length > 3500) {
-        res.status(400).json({ error: 'Text chunk is too long (max 3500 chars).' });
+      if (text.length > 4000) {
+        res.status(400).json({ error: 'Text chunk is too long (max 4000 chars).' });
         return;
       }
 
@@ -824,60 +835,81 @@ async function createApp() {
       const rawLang = typeof body.language === 'string' ? body.language.trim() : 'hi-IN';
       const language = ALLOWED_TTS_LANGS.has(rawLang) ? rawLang : 'hi-IN';
 
+      const quality = body.quality === 'fast' ? 'fast' : 'hd';
+      const modelOrder: Array<{ id: string; tier: 'hd' | 'fast' }> =
+        quality === 'fast'
+          ? [
+              { id: 'gemini-3.8-flash-lite-tts', tier: 'fast' },
+              { id: 'gemini-3.8-flash-tts', tier: 'hd' },
+            ]
+          : [
+              { id: 'gemini-3.8-flash-tts', tier: 'hd' },
+              { id: 'gemini-3.8-flash-lite-tts', tier: 'fast' },
+            ];
+
       const style =
         typeof body.style === 'string' && body.style.trim()
-          ? body.style.trim().slice(0, 160)
+          ? body.style.trim().slice(0, 220)
           : 'Clear, engaging broadcast news anchor with natural pacing';
 
       let lastErr: unknown = null;
       let audioBase64 = '';
       let mimeType = 'audio/wav';
+      let usedTier: 'hd' | 'fast' = quality;
 
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          const interaction = await audioAi.interactions.create({
-            model: 'gemini-3.8-flash-lite-tts',
-            input: [
-              {
-                type: 'text',
-                text,
-                annotations: [
+      for (const candidate of modelOrder) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const interaction = await audioAi.interactions.create({
+              model: candidate.id,
+              input: [
+                {
+                  type: 'text',
+                  text,
+                  annotations: [
+                    {
+                      type: 'speech_metadata',
+                      style,
+                    },
+                  ],
+                },
+              ],
+              response_format: { type: 'audio' },
+              generation_config: {
+                speech_config: [
                   {
-                    type: 'speech_metadata',
-                    style,
+                    language,
+                    voice,
                   },
                 ],
               },
-            ],
-            response_format: { type: 'audio' },
-            generation_config: {
-              speech_config: [
-                {
-                  language,
-                  voice,
-                },
-              ],
-            },
-            store: false,
-          });
-          const outAudio = interaction.output_audio;
-          if (!outAudio?.data) {
-            throw new Error('No audio returned by voice engine.');
+              store: false,
+            });
+            const outAudio = interaction.output_audio;
+            if (!outAudio?.data) {
+              throw new Error('No audio returned by voice engine.');
+            }
+            audioBase64 = outAudio.data;
+            mimeType = outAudio.mime_type || 'audio/wav';
+            usedTier = candidate.tier;
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            const msg = err instanceof Error ? err.message : String(err);
+            const isAuthErr = /403|PERMISSION_DENIED|API_KEY_INVALID/i.test(msg);
+            if (isAuthErr) break;
+            const isRetryable = /429|500|502|503|504|temporar|overloaded/i.test(msg);
+            if (attempt === 0 && isRetryable) {
+              await sleep(/429/i.test(msg) ? 2200 : 1400);
+              continue;
+            }
+            break;
           }
-          audioBase64 = outAudio.data;
-          mimeType = outAudio.mime_type || 'audio/wav';
-          lastErr = null;
-          break;
-        } catch (err) {
-          lastErr = err;
-          const msg = err instanceof Error ? err.message : String(err);
-          const isRetryable = /429|500|502|503|504|temporar|overloaded/i.test(msg);
-          if (attempt < 2 && isRetryable) {
-            await sleep(attempt === 0 ? 1800 : 3500);
-            continue;
-          }
-          break;
         }
+        if (audioBase64) break;
+        const msg = lastErr instanceof Error ? lastErr.message : '';
+        if (/403|PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) break;
       }
 
       if (lastErr || !audioBase64) {
@@ -890,7 +922,7 @@ async function createApp() {
         res.status(status).json({
           error:
             status === 429
-              ? 'Studio HD Voice ki free limit abhi khatam ho chuki hai. Unlimited free audio ke liye "Free Unlimited" mode chunein (ya Settings > Secrets mein billing-enabled key lagayein).'
+              ? 'Studio Voice ki current rate limit hit ho gayi hai. Thoda ruk kar dobara try karein ya "Free Backup Voice" option chunein (Settings > Secrets mein billing-enabled key se higher quota milta hai).'
               : status === 403
                 ? 'API key permission issue. Please check Settings > Secrets.'
                 : `Voice generation error: ${msg}`,
@@ -901,6 +933,7 @@ async function createApp() {
       res.json({
         audioBase64,
         mimeType,
+        usedTier,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unexpected TTS error.';

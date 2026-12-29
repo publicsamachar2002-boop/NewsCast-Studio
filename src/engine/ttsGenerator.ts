@@ -7,7 +7,7 @@ export interface TtsVoicePreset {
   id: string;
   label: string;
   subtitle: string;
-  geminiVoice: 'Charon' | 'Kore' | 'Fenrir' | 'Puck' | 'Zephyr';
+  geminiVoice: 'Charon' | 'Kore' | 'Fenrir' | 'Puck' | 'Orus' | 'Aoede' | 'Leda' | 'Zephyr';
   gender: 'male' | 'female';
   stylePrompt: string;
   androidRate: number;
@@ -17,7 +17,7 @@ export interface TtsVoicePreset {
 export const TTS_VOICE_PRESETS: TtsVoicePreset[] = [
   {
     id: 'anchor-male',
-    label: 'Male News Anchor',
+    label: 'Charon · Male Anchor',
     subtitle: 'Clear & authoritative TV voice',
     geminiVoice: 'Charon',
     gender: 'male',
@@ -27,7 +27,7 @@ export const TTS_VOICE_PRESETS: TtsVoicePreset[] = [
   },
   {
     id: 'anchor-female',
-    label: 'Female News Anchor',
+    label: 'Kore · Female Anchor',
     subtitle: 'Crisp studio Hindi/English reader',
     geminiVoice: 'Kore',
     gender: 'female',
@@ -37,7 +37,7 @@ export const TTS_VOICE_PRESETS: TtsVoicePreset[] = [
   },
   {
     id: 'breaking-deep',
-    label: 'Breaking Headline',
+    label: 'Fenrir · Breaking News',
     subtitle: 'Deep, punchy male delivery',
     geminiVoice: 'Fenrir',
     gender: 'male',
@@ -47,8 +47,8 @@ export const TTS_VOICE_PRESETS: TtsVoicePreset[] = [
   },
   {
     id: 'cricket-host',
-    label: 'Cricket Commentary',
-    subtitle: 'Exciting sports host tone',
+    label: 'Puck · Cricket Host',
+    subtitle: 'Exciting sports commentary tone',
     geminiVoice: 'Puck',
     gender: 'male',
     stylePrompt: 'Enthusiastic, lively Indian cricket sports presenter with crisp articulation',
@@ -56,9 +56,39 @@ export const TTS_VOICE_PRESETS: TtsVoicePreset[] = [
     androidPitch: 1.02,
   },
   {
+    id: 'prime-hindi',
+    label: 'Orus · Prime Time Male',
+    subtitle: 'Firm, confident headline reader',
+    geminiVoice: 'Orus',
+    gender: 'male',
+    stylePrompt: 'Steady, firm, confident prime-time Hindi television news anchor',
+    androidRate: 0.97,
+    androidPitch: 0.92,
+  },
+  {
+    id: 'bright-host',
+    label: 'Aoede · Expressive Female',
+    subtitle: 'Bright, engaging broadcast voice',
+    geminiVoice: 'Aoede',
+    gender: 'female',
+    stylePrompt: 'Bright, expressive, engaging female sports and news presenter',
+    androidRate: 1.02,
+    androidPitch: 1.03,
+  },
+  {
+    id: 'upbeat-sports',
+    label: 'Leda · Viral Sports Host',
+    subtitle: 'Fresh, upbeat youth energy',
+    geminiVoice: 'Leda',
+    gender: 'female',
+    stylePrompt: 'Fresh, upbeat, clear Indian sports & breaking updates host',
+    androidRate: 1.05,
+    androidPitch: 1.04,
+  },
+  {
     id: 'story-warm',
-    label: 'Smooth Storyteller',
-    subtitle: 'Calm narration for long videos',
+    label: 'Zephyr · Storyteller',
+    subtitle: 'Calm narration for 10m videos',
     geminiVoice: 'Zephyr',
     gender: 'female',
     stylePrompt: 'Calm, smooth, expressive documentary storyteller ideal for long-form news',
@@ -67,7 +97,7 @@ export const TTS_VOICE_PRESETS: TtsVoicePreset[] = [
   },
 ];
 
-export type TtsEngineMode = 'free-unlimited' | 'studio-hd';
+export type TtsEngineMode = 'studio-hd' | 'studio-fast' | 'free-unlimited';
 
 export interface TtsProgress {
   percent: number;
@@ -78,7 +108,7 @@ export interface GeneratedVoiceoverResult {
   file: File;
   durationSec: number;
   slides: Slide[];
-  engine: 'android-native' | 'free-web' | 'gemini-studio';
+  engine: 'android-native' | 'free-web' | 'gemini-studio' | 'gemini-fast';
   nativeCacheFilename?: string;
 }
 
@@ -345,6 +375,7 @@ export async function generateVoiceoverFromScript(params: {
   speedMultiplier: number;
   animationMode: AnimationMode;
   engineMode?: TtsEngineMode;
+  customStyle?: string;
   onProgress?: (p: TtsProgress) => void;
   signal?: AbortSignal;
 }): Promise<GeneratedVoiceoverResult> {
@@ -354,7 +385,8 @@ export async function generateVoiceoverFromScript(params: {
     language,
     speedMultiplier,
     animationMode,
-    engineMode = 'free-unlimited',
+    engineMode = 'studio-hd',
+    customStyle,
     onProgress,
     signal,
   } = params;
@@ -568,7 +600,16 @@ export async function generateVoiceoverFromScript(params: {
     };
   }
 
-  // 3B) Studio HD AI Voice (`POST /api/audio/tts`) — larger chunks to reduce RPM usage
+  // 3B) Studio AI Voice (`POST /api/audio/tts`) — HD flagship or Fast long-form tier
+  const requestedQuality: 'hd' | 'fast' = engineMode === 'studio-fast' ? 'fast' : 'hd';
+  const baseStyle = customStyle?.trim() ? customStyle.trim() : voicePreset.stylePrompt;
+  const finalStyle =
+    speedMultiplier > 1.07
+      ? `${baseStyle}, slightly brisk energetic pace`
+      : speedMultiplier < 0.93
+        ? `${baseStyle}, slightly slower clear measured pace`
+        : baseStyle;
+
   const groups: Array<{ lineIndices: number[]; text: string }> = [];
   let curIndices: number[] = [];
   let curWords = 0;
@@ -576,7 +617,7 @@ export async function generateVoiceoverFromScript(params: {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const w = countWords(line);
-    if (curIndices.length > 0 && (curWords + w > 250 || curChars + line.length > 2400)) {
+    if (curIndices.length > 0 && (curWords + w > 220 || curChars + line.length > 2200)) {
       groups.push({
         lineIndices: curIndices,
         text: curIndices.map((idx) => lines[idx]).join(' '),
@@ -603,18 +644,20 @@ export async function generateVoiceoverFromScript(params: {
   let bitsPerSample = 16;
   let byteRate = sampleRate * 2;
   let totalPcmBytes = 0;
+  let lastUsedTier: 'hd' | 'fast' = requestedQuality;
   const lineTimings: Array<{ index: number; startSec: number; endSec: number }> = [];
 
   for (let g = 0; g < groups.length; g++) {
     if (signal?.aborted) throw new Error('Voice generation cancel ho gaya.');
     const grp = groups[g];
 
+    const modeLabel = requestedQuality === 'hd' ? 'HD Studio Voice' : 'Fast Studio Voice';
     onProgress?.({
       percent: Math.round((g / groups.length) * 94) + 3,
       statusText:
         groups.length > 1
-          ? `HD Voice generate ho rahi hai (${g + 1}/${groups.length})…`
-          : 'HD Studio Voice generate ho rahi hai…',
+          ? `${modeLabel} ban rahi hai (${g + 1}/${groups.length})…`
+          : `${modeLabel} ban rahi hai…`,
     });
 
     const resp = await fetch(endpoint, {
@@ -625,12 +668,8 @@ export async function generateVoiceoverFromScript(params: {
         text: grp.text,
         voice: voicePreset.geminiVoice,
         language,
-        style:
-          speedMultiplier > 1.07
-            ? `${voicePreset.stylePrompt}, slightly brisk energetic pace`
-            : speedMultiplier < 0.93
-              ? `${voicePreset.stylePrompt}, slightly slower clear measured pace`
-              : voicePreset.stylePrompt,
+        quality: requestedQuality,
+        style: finalStyle,
       }),
     });
 
@@ -645,9 +684,12 @@ export async function generateVoiceoverFromScript(params: {
       throw new Error(msg);
     }
 
-    const data = (await resp.json()) as { audioBase64?: string };
+    const data = (await resp.json()) as { audioBase64?: string; usedTier?: 'hd' | 'fast' };
     if (!data.audioBase64) {
       throw new Error('Server did not return audio data.');
+    }
+    if (data.usedTier) {
+      lastUsedTier = data.usedTier;
     }
 
     const wavBytes = base64ToUint8(data.audioBase64);
@@ -683,13 +725,13 @@ export async function generateVoiceoverFromScript(params: {
       cursorSec += share;
     }
 
-    // Add 260ms natural breath pause + gentle RPM cooldown between Studio HD chunks
+    // Add 260ms natural breath pause + gentle RPM cooldown between Studio chunks
     if (g < groups.length - 1) {
       const frameAlign = Math.max(1, channels * (bitsPerSample / 8));
       const silBytes = Math.floor((byteRate * 0.26) / frameAlign) * frameAlign;
       pcmChunks.push(new Uint8Array(silBytes));
       totalPcmBytes += silBytes;
-      await sleep(3200, signal);
+      await sleep(3600, signal);
     }
   }
 
@@ -697,13 +739,79 @@ export async function generateVoiceoverFromScript(params: {
   const durationSec = totalPcmBytes / byteRate;
   const slides = buildSyncedSlidesFromLines(lines, lineTimings, durationSec, animationMode);
 
-  onProgress?.({ percent: 100, statusText: 'HD Voiceover ready!' });
+  onProgress?.({
+    percent: 100,
+    statusText: lastUsedTier === 'hd' ? 'HD Studio Voice ready!' : 'Fast Studio Voice ready!',
+  });
   return {
     file,
     durationSec,
     slides,
-    engine: 'gemini-studio',
+    engine: lastUsedTier === 'hd' ? 'gemini-studio' : 'gemini-fast',
   };
+}
+
+/**
+ * Generates a short 1-sentence sample preview for testing a voice preset or engine
+ * before generating a full 8–10 minute broadcast script.
+ */
+export async function previewVoiceSample(params: {
+  voicePreset: TtsVoicePreset;
+  language: TtsLanguageCode;
+  engineMode: TtsEngineMode;
+  customStyle?: string;
+}): Promise<Blob> {
+  const { voicePreset, language, engineMode, customStyle } = params;
+  const sampleText =
+    language === 'hi-IN'
+      ? 'नमस्कार! ब्रेकिंग न्यूज़ में आपका स्वागत है। आज की सबसे बड़ी खबर सामने आई है।'
+      : 'Welcome to Breaking News! Here is the biggest headline of the day.';
+
+  if (engineMode === 'free-unlimited') {
+    const resp = await fetch(getFreeTtsEndpoint(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: sampleText, language }),
+    });
+    if (!resp.ok) {
+      let msg = `Preview failed (${resp.status}).`;
+      try {
+        const err = (await resp.json()) as { error?: string };
+        if (err?.error) msg = err.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const data = (await resp.json()) as { audioBase64?: string };
+    if (!data.audioBase64) throw new Error('No sample audio returned.');
+    return new Blob([base64ToUint8(data.audioBase64) as BlobPart], { type: 'audio/mpeg' });
+  }
+
+  const resp = await fetch(getTtsEndpoint(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text: sampleText,
+      voice: voicePreset.geminiVoice,
+      language,
+      quality: engineMode === 'studio-fast' ? 'fast' : 'hd',
+      style: customStyle?.trim() ? customStyle.trim() : voicePreset.stylePrompt,
+    }),
+  });
+  if (!resp.ok) {
+    let msg = `Preview failed (${resp.status}).`;
+    try {
+      const err = (await resp.json()) as { error?: string };
+      if (err?.error) msg = err.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  const data = (await resp.json()) as { audioBase64?: string };
+  if (!data.audioBase64) throw new Error('No sample audio returned.');
+  return new Blob([base64ToUint8(data.audioBase64) as BlobPart], { type: 'audio/wav' });
 }
 
 /**

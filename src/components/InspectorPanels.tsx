@@ -356,7 +356,7 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
                 className="flex w-full items-center justify-center gap-2 rounded-md border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-3 py-2 text-xs font-semibold text-[#FDE68A] hover:bg-[#F59E0B]/25 disabled:opacity-60 transition-colors"
               >
                 <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
-                <span>Naya Free Audio Banayein (Text-to-Audio)</span>
+                <span>Voice Banayein (HD Studio &amp; Free Audio)</span>
               </button>
 
               {(alignStatus || transcribeStatus) && !transcribing && !aligning && (

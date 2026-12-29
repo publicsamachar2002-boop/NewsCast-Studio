@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -21,6 +21,7 @@ import {
   estimateSpeechDurationSec,
   generateVoiceoverFromScript,
   hasNativeTtsEngine,
+  previewVoiceSample,
   saveGeneratedAudioToAndroidMusic,
 } from '../engine/ttsGenerator';
 import { triggerBlobDownload } from '../engine/exporter';
@@ -39,6 +40,15 @@ const SPEED_OPTIONS = [
   { label: '1.1x Fast', value: 1.1 },
 ];
 
+const STYLE_CHIPS = [
+  { label: 'News Anchor', prompt: 'Clear, authoritative TV news anchor with balanced natural Hindi pacing' },
+  { label: 'Breaking Alert', prompt: 'Bold, urgent, punchy breaking news presenter with sharp headline clarity' },
+  { label: 'Cricket Match', prompt: 'Exciting, energetic Indian cricket sports presenter with lively commentary tone' },
+  { label: 'Storyteller', prompt: 'Warm, calm, smooth documentary storyteller ideal for long videos' },
+  { label: 'Serious', prompt: 'Deep, grave, serious investigative journalism news tone' },
+  { label: 'Energetic', prompt: 'High-energy, enthusiastic, clear social media news presenter' },
+];
+
 export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
   open,
   initialScript,
@@ -47,8 +57,9 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
   onClose,
 }) => {
   const [scriptText, setScriptText] = useState(initialScript);
-  const [engineMode, setEngineMode] = useState<TtsEngineMode>('free-unlimited');
+  const [engineMode, setEngineMode] = useState<TtsEngineMode>('studio-hd');
   const [voiceId, setVoiceId] = useState(TTS_VOICE_PRESETS[0].id);
+  const [customStyle, setCustomStyle] = useState('');
   const [language, setLanguage] = useState<TtsLanguageCode>(() =>
     detectScriptLanguage(initialScript),
   );
@@ -59,9 +70,12 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [result, setResult] = useState<GeneratedVoiceoverResult | null>(null);
   const [previewUrl, setPreviewUrl] = useState('');
+  const [sampleLoading, setSampleLoading] = useState(false);
+  const [sampleUrl, setSampleUrl] = useState('');
   const [saveNotice, setSaveNotice] = useState('');
   const abortRef = useRef<AbortController | null>(null);
   const lastOpenRef = useRef(false);
+  const sampleAudioRef = useRef<HTMLAudioElement | null>(null);
 
   // Sync latest editor script whenever modal opens fresh
   if (open && !lastOpenRef.current) {
@@ -74,7 +88,14 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
     lastOpenRef.current = false;
   }
 
+  useEffect(() => {
+    return () => {
+      if (sampleUrl) URL.revokeObjectURL(sampleUrl);
+    };
+  }, [sampleUrl]);
+
   const isNative = hasNativeTtsEngine();
+  const isStudioMode = engineMode === 'studio-hd' || engineMode === 'studio-fast';
   const wordCount = useMemo(() => countWords(scriptText), [scriptText]);
   const selectedPreset = useMemo(
     () => TTS_VOICE_PRESETS.find((v) => v.id === voiceId) ?? TTS_VOICE_PRESETS[0],
@@ -91,6 +112,33 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
     if (previewUrl) {
       URL.revokeObjectURL(previewUrl);
       setPreviewUrl('');
+    }
+  };
+
+  const handleTestVoice = async () => {
+    if (sampleLoading || generating || isNative) return;
+    setErrorMsg('');
+    setSampleLoading(true);
+    try {
+      if (sampleUrl) {
+        URL.revokeObjectURL(sampleUrl);
+        setSampleUrl('');
+      }
+      const blob = await previewVoiceSample({
+        voicePreset: selectedPreset,
+        language,
+        engineMode,
+        customStyle,
+      });
+      const url = URL.createObjectURL(blob);
+      setSampleUrl(url);
+      window.setTimeout(() => {
+        void sampleAudioRef.current?.play().catch(() => {});
+      }, 60);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Sample play nahi ho saka.');
+    } finally {
+      setSampleLoading(false);
     }
   };
 
@@ -122,6 +170,7 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
         speedMultiplier: speed,
         animationMode,
         engineMode: chosenMode,
+        customStyle,
         signal: ctrl.signal,
         onProgress: (p) => {
           setPercent(p.percent);
@@ -158,7 +207,7 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
     onClose();
   };
 
-  const handleDownloadWav = () => {
+  const handleDownloadAudio = () => {
     if (!result) return;
     setErrorMsg('');
     setSaveNotice('');
@@ -186,6 +235,7 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
     if (generating) {
       abortRef.current?.abort();
     }
+    sampleAudioRef.current?.pause();
     onClose();
   };
 
@@ -203,12 +253,12 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
             <Volume2 className="h-4 w-4 text-[#F59E0B] shrink-0" />
             <div className="min-w-0">
               <h2 id="voiceover-modal-title" className="text-sm font-bold text-white truncate">
-                Text-to-Audio Generator (Free)
+                Studio Voice &amp; Audio Generator
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
                 {isNative
                   ? 'Free Unlimited Phone Voice Active (8–15+ min, offline ready)'
-                  : 'Studio HD AI Voice Active (8–10+ min broadcast quality)'}
+                  : 'HD Studio AI Voice (8 voices + Tone Control) & Free Backup Option'}
               </p>
             </div>
           </div>
@@ -224,29 +274,14 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
 
         {/* Scrollable Content */}
         <div className="studio-scroll flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
-          {/* Voice Engine Selector on Web / Info badge on APK */}
+          {/* Voice Engine Selector */}
           {isNative ? (
             <div className="rounded-md border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-200 leading-snug">
               APK mein unlimited free offline phone voice active hai (8–15+ min, zero limit).
             </div>
           ) : (
             <div className="space-y-1.5">
-              <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#0B0E14] p-1 border border-slate-800">
-                <button
-                  type="button"
-                  disabled={generating}
-                  onClick={() => {
-                    setEngineMode('free-unlimited');
-                    setErrorMsg('');
-                  }}
-                  className={`rounded-md py-1.5 text-[11px] font-semibold transition-colors ${
-                    engineMode === 'free-unlimited'
-                      ? 'bg-emerald-600 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Free Unlimited (No Limit)
-                </button>
+              <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#0B0E14] p-1 border border-slate-800">
                 <button
                   type="button"
                   disabled={generating}
@@ -254,19 +289,51 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
                     setEngineMode('studio-hd');
                     setErrorMsg('');
                   }}
-                  className={`rounded-md py-1.5 text-[11px] font-semibold transition-colors ${
+                  className={`rounded-md py-1.5 px-1 text-[11px] font-semibold transition-colors ${
                     engineMode === 'studio-hd'
                       ? 'bg-[#E11D48] text-white'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  Studio HD AI Voice
+                  HD Studio Voice
+                </button>
+                <button
+                  type="button"
+                  disabled={generating}
+                  onClick={() => {
+                    setEngineMode('studio-fast');
+                    setErrorMsg('');
+                  }}
+                  className={`rounded-md py-1.5 px-1 text-[11px] font-semibold transition-colors ${
+                    engineMode === 'studio-fast'
+                      ? 'bg-[#F59E0B] text-[#0B0E14]'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Fast Studio
+                </button>
+                <button
+                  type="button"
+                  disabled={generating}
+                  onClick={() => {
+                    setEngineMode('free-unlimited');
+                    setErrorMsg('');
+                  }}
+                  className={`rounded-md py-1.5 px-1 text-[11px] font-semibold transition-colors ${
+                    engineMode === 'free-unlimited'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Free Backup
                 </button>
               </div>
               <p className="text-[10px] text-slate-400 leading-snug">
-                {engineMode === 'free-unlimited'
-                  ? 'Free Unlimited: 8–15+ minute Hindi/English audio bina kisi rate limit ke turant banega (MP3).'
-                  : 'Studio HD AI Voice: 5 anchor voices — agar rate limit aaye to upar Free Unlimited mode chunein.'}
+                {engineMode === 'studio-hd'
+                  ? 'HD Studio Voice (Best Quality): Natural Hindi/English TV news & commentary voice (WAV). Limit aane par auto-backup milta hai.'
+                  : engineMode === 'studio-fast'
+                    ? 'Fast Studio Voice: High-quality studio sound jo lambi 8–10+ minute script jaldi banata hai (WAV).'
+                    : 'Free Backup Voice: Hamesha free & unlimited Hindi/English audio bina kisi rate limit ke (MP3).'}
               </p>
             </div>
           )}
@@ -283,7 +350,7 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
             </div>
             <textarea
               id="tts-script-box"
-              rows={6}
+              rows={5}
               disabled={generating}
               value={scriptText}
               onChange={(e) => setScriptText(e.target.value)}
@@ -291,7 +358,7 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
               className="w-full resize-y rounded-md border border-slate-700 bg-[#0B0E14] px-3 py-2 text-xs sm:text-[13px] leading-relaxed text-slate-100 placeholder-slate-500 focus:border-[#E11D48] focus:outline-none disabled:opacity-60"
             />
             <p className="mt-1 text-[10px] text-slate-400">
-              Tip: 8–10 minute audio ke liye lagbhag 1,000–1,300 words paste karein. Voice banne ke baad slides exact time par auto-sync ho jayengi.
+              Tip: 8–10 minute audio ke liye lagbhag 1,000–1,300 words paste karein. Audio ready hote hi slides exact time par auto-sync ho jayengi.
             </p>
           </div>
 
@@ -331,12 +398,34 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
             </div>
           </div>
 
-          {/* Voice Preset Picker */}
-          {(isNative || engineMode === 'studio-hd') && (
-            <div>
-              <div className="text-[11px] font-medium text-slate-400 mb-1.5">
-                Voice Style chunein
+          {/* Voice Preset Picker + Sample Test */}
+          {(isNative || isStudioMode) && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-medium text-slate-300">
+                  Voice chunein ({TTS_VOICE_PRESETS.length} Studio Voices)
+                </div>
+                {!isNative && (
+                  <button
+                    type="button"
+                    disabled={sampleLoading || generating}
+                    onClick={() => void handleTestVoice()}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-[#0B0E14] px-2.5 py-1 text-[10px] font-semibold text-amber-300 hover:border-amber-400/60 hover:bg-slate-800 transition-colors disabled:opacity-60"
+                  >
+                    {sampleLoading ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Volume2 className="h-3 w-3" />
+                    )}
+                    {sampleLoading ? 'Loading…' : 'Test Voice'}
+                  </button>
+                )}
               </div>
+
+              {sampleUrl && !isNative && (
+                <audio ref={sampleAudioRef} src={sampleUrl} controls className="w-full h-8" />
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 {TTS_VOICE_PRESETS.map((v) => {
                   const active = v.id === voiceId;
@@ -346,19 +435,80 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
                       type="button"
                       disabled={generating}
                       onClick={() => setVoiceId(v.id)}
-                      className={`rounded-md border px-3 py-2 text-left transition-colors ${
+                      className={`rounded-md border px-2.5 py-2 text-left transition-colors ${
                         active
                           ? 'border-[#E11D48] bg-[#E11D48]/15'
                           : 'border-slate-800 bg-[#171E2E] hover:border-slate-600'
                       }`}
                     >
-                      <div className="text-xs font-semibold text-white">{v.label}</div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">{v.subtitle}</div>
+                      <div className="text-xs font-semibold text-white truncate">{v.label}</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5 truncate">{v.subtitle}</div>
                     </button>
                   );
                 })}
               </div>
             </div>
+          )}
+
+          {/* Voice Tone / Style Control (Studio modes only) */}
+          {!isNative && isStudioMode && (
+            <div className="space-y-1.5">
+              <label htmlFor="tts-style-input" className="block text-[11px] font-medium text-slate-300">
+                Voice Tone / Bolne ka Style (Optional)
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {STYLE_CHIPS.map((chip) => {
+                  const active = customStyle === chip.prompt;
+                  return (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      disabled={generating}
+                      onClick={() => setCustomStyle(active ? '' : chip.prompt)}
+                      className={`rounded border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                        active
+                          ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]'
+                          : 'border-slate-700 bg-[#0B0E14] text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <input
+                id="tts-style-input"
+                type="text"
+                disabled={generating}
+                value={customStyle}
+                onChange={(e) => setCustomStyle(e.target.value)}
+                placeholder="Jaise: Dramatic TV breaking news anchor in crisp Hindi..."
+                className="w-full rounded-md border border-slate-700 bg-[#0B0E14] px-2.5 py-1.5 text-[11px] text-slate-100 placeholder-slate-500 focus:border-[#E11D48] focus:outline-none"
+              />
+            </div>
+          )}
+
+          {/* Quick sample preview for Free Backup too */}
+          {!isNative && engineMode === 'free-unlimited' && (
+            <div className="flex items-center justify-between gap-2 rounded-md border border-slate-800 bg-[#0B0E14] px-3 py-2">
+              <span className="text-[11px] text-slate-300">Free Backup sample check karein</span>
+              <button
+                type="button"
+                disabled={sampleLoading || generating}
+                onClick={() => void handleTestVoice()}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-[#171E2E] px-2.5 py-1 text-[10px] font-semibold text-emerald-300 hover:bg-slate-800 disabled:opacity-60"
+              >
+                {sampleLoading ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Volume2 className="h-3 w-3" />
+                )}
+                Test Free Voice
+              </button>
+            </div>
+          )}
+          {sampleUrl && !isNative && engineMode === 'free-unlimited' && (
+            <audio ref={sampleAudioRef} src={sampleUrl} controls className="w-full h-8" />
           )}
 
           {/* Progress bar */}
@@ -386,15 +536,27 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
           {errorMsg && (
             <div className="rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200 space-y-2">
               <p>{errorMsg}</p>
-              {!isNative && engineMode === 'studio-hd' && (
-                <button
-                  type="button"
-                  onClick={() => void handleGenerate('free-unlimited')}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 transition-colors"
-                >
-                  <Sparkles className="h-3 w-3" />
-                  Abhi Free Unlimited Voice se Banayein
-                </button>
+              {!isNative && isStudioMode && (
+                <div className="flex flex-wrap gap-2">
+                  {engineMode === 'studio-hd' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleGenerate('studio-fast')}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-[#F59E0B] px-3 py-1.5 text-[11px] font-semibold text-[#0B0E14] hover:bg-amber-400 transition-colors"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      Fast Studio se Try Karein
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerate('free-unlimited')}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 transition-colors"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    Free Backup Voice se Banayein
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -402,10 +564,21 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
           {/* Result Preview */}
           {result && !generating && (
             <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 space-y-2.5">
-              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-200">
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
-                <span>
-                  Voiceover Ready — {formatTimecode(result.durationSec)} ({result.slides.length} synced slides)
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-emerald-200">
+                <div className="flex items-center gap-2 min-w-0">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    Voiceover Ready — {formatTimecode(result.durationSec)} ({result.slides.length} slides)
+                  </span>
+                </div>
+                <span className="shrink-0 text-[10px] font-medium text-emerald-300/90">
+                  {result.engine === 'gemini-studio'
+                    ? 'HD Studio'
+                    : result.engine === 'gemini-fast'
+                      ? 'Fast Studio'
+                      : result.engine === 'android-native'
+                        ? 'Phone Free'
+                        : 'Free Backup'}
                 </span>
               </div>
               {previewUrl && (
@@ -422,7 +595,7 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleDownloadWav}
+                  onClick={handleDownloadAudio}
                   className="flex items-center justify-center gap-1.5 rounded-md border border-slate-600 bg-[#0B0E14] px-3 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors"
                 >
                   <Download className="h-3.5 w-3.5" />
@@ -454,7 +627,13 @@ export const VoiceoverModal: React.FC<VoiceoverModalProps> = ({
               className="flex items-center gap-2 rounded-md bg-[#E11D48] px-4 py-2 text-xs font-semibold text-white hover:bg-[#BE123C] transition-colors"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              {result ? 'Dobara Generate Karein' : 'Generate Free Audio'}
+              {result
+                ? 'Dobara Generate Karein'
+                : engineMode === 'studio-hd'
+                  ? 'Generate HD Studio Audio'
+                  : engineMode === 'studio-fast'
+                    ? 'Generate Fast Studio Audio'
+                    : 'Generate Free Backup Audio'}
             </button>
           )}
         </div>
